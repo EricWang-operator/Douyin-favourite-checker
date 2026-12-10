@@ -1,0 +1,23 @@
+appId: io.github.douyin-favourite-checker
+productName: Douyin Favourite Checker
+directories:
+  output: dist
+  buildResources: build
+files:
+  - out/**
+  - build/icon.png
+  - package.json
+asar: true
+npmRebuild: false
+mac:
+  category: public.app-category.utilities
+  icon: build/icon.icns
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  identity: null
+  target:
+    - dmg
+    - zip
+artifactName: douyin-favourite-checker-${version}-mac-${arch}.${ext}

@@ -1,0 +1,11 @@
+node_modules/
+out/
+dist/
+.DS_Store
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.env
+.env.*
+coverage/
+*.log

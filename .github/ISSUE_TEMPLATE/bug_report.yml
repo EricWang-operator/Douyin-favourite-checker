@@ -1,0 +1,28 @@
+name: Bug 反馈
+description: 反馈在使用 Douyin Favourite Checker 时遇到的问题
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请填写以下信息以便排查。注意：**请勿在公开 Issue 中粘贴抖音 Cookie 或含个人信息的数据**，可使用应用内「设置 → 导出脱敏诊断日志」。
+  - type: input
+    id: version
+    attributes:
+      label: 应用版本与芯片架构
+      placeholder: 例如：v0.1.0 / macOS 15.x / Apple Silicon (M2)
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤与现象
+      description: 简述你做了什么操作、提示了什么错误
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: 脱敏诊断日志（可选）
+      description: 可粘贴导出的脱敏 JSON 日志内容
