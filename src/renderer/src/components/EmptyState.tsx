@@ -1,8 +1,9 @@
-import { Heart, History, LogIn, ShieldCheck } from 'lucide-react'
-import type { Account } from '../../../shared/contracts'
+import { Bookmark, Heart, History, LogIn, ShieldCheck } from 'lucide-react'
+import type { Account, LibraryScope } from '../../../shared/contracts'
 
 interface EmptyStateProps {
   activeAccount: Account | null
+  scope: LibraryScope
   hasFilter: boolean
   onOpenLogin: () => void
   onStartHistorySync: () => void
@@ -10,20 +11,27 @@ interface EmptyStateProps {
 }
 
 export function EmptyState(props: EmptyStateProps) {
+  const isCollections = props.scope === 'collections'
+  const label = isCollections ? '收藏' : '点赞'
+
   if (props.hasFilter) {
     return (
       <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
         <div className="w-12 h-12 rounded-2xl bg-zinc-100 dark:bg-zinc-900 flex items-center justify-center mb-3 text-zinc-400">
-          <Heart className="w-6 h-6" />
+          {isCollections ? <Bookmark className="w-6 h-6" /> : <Heart className="w-6 h-6" />}
         </div>
-        <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">当前筛选条件下没有内容</h2>
-        <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">试试切换年份、清空搜索关键词或同步更多历史点赞</p>
+        <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+          当前筛选条件下没有内容
+        </h2>
+        <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+          试试切换年份、清空搜索或筛选条件，或同步更多{label}记录
+        </p>
         <button
           type="button"
           onClick={props.onClearFilter}
           className="mt-4 px-3.5 py-1.5 rounded-lg text-xs font-medium bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 hover:opacity-90 transition"
         >
-          查看全部点赞
+          查看全部{label}
         </button>
       </div>
     )
@@ -33,17 +41,33 @@ export function EmptyState(props: EmptyStateProps) {
 
   return (
     <div className="flex-1 flex flex-col items-center justify-center p-8 text-center max-w-md mx-auto">
-      <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-rose-500 to-pink-600 text-white flex items-center justify-center shadow-lg mb-5">
-        <Heart className="w-8 h-8 fill-current" />
+      <div
+        className={`w-16 h-16 rounded-2xl text-white flex items-center justify-center shadow-lg mb-5 ${
+          isCollections
+            ? 'bg-gradient-to-br from-amber-500 to-orange-600'
+            : 'bg-gradient-to-br from-rose-500 to-pink-600'
+        }`}
+      >
+        {isCollections ? (
+          <Bookmark className="w-8 h-8 fill-current" />
+        ) : (
+          <Heart className="w-8 h-8 fill-current" />
+        )}
       </div>
 
       <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-100">
-        {isLoggedIn ? '准备同步你的历史点赞' : '欢迎使用 Douyin Favourite Checker'}
+        {isLoggedIn
+          ? isCollections
+            ? '准备同步你的抖音收藏夹'
+            : '准备同步你的历史点赞'
+          : '欢迎使用 Douyin Favourite Checker'}
       </h2>
       <p className="mt-2 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
         {isLoggedIn
-          ? '你的抖音账号已连接。点击下方开始采集历史点赞后，所有记录将归档在本地，支持按年份秒级回看，无需再一直往下翻。'
-          : '在内置浏览器窗口中扫码登录你的抖音账号，即可将全部历史点赞归档到 Mac 本地，按年份与月份快速重温多年前点赞的视频。'}
+          ? isCollections
+            ? '点击下方采集收藏夹，将同步你账号下的全部收藏视频及自定义收藏夹分组，并支持按年份筛选、统计分析与批量管理。'
+            : '你的抖音账号已连接。点击下方开始采集历史点赞后，所有记录将归档在本地，支持按年份秒级回看、统计洞察与批量管理。'
+          : '在内置浏览器窗口中扫码登录你的抖音账号，即可将全部历史点赞与收藏夹归档到 Mac 本地，按年份与月份快速重温。'}
       </p>
 
       <div className="mt-6 flex items-center gap-3">
@@ -60,10 +84,14 @@ export function EmptyState(props: EmptyStateProps) {
           <button
             type="button"
             onClick={props.onStartHistorySync}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold bg-rose-500 text-white hover:bg-rose-600 shadow-sm transition"
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold text-white shadow-sm transition ${
+              isCollections
+                ? 'bg-amber-500 hover:bg-amber-600'
+                : 'bg-rose-500 hover:bg-rose-600'
+            }`}
           >
             <History className="w-4 h-4" />
-            <span>开始采集历史点赞</span>
+            <span>{isCollections ? '开始采集收藏夹内容' : '开始采集历史点赞'}</span>
           </button>
         )}
       </div>

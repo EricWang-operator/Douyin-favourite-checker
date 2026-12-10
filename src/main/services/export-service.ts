@@ -1,6 +1,6 @@
 import type { BrowserWindow } from 'electron'
 import { writeFileSync } from 'node:fs'
-import type { ExportFormat, ExportResult, WorkListItem } from '../../shared/contracts'
+import type { ExportFormat, ExportResult, LibraryScope, WorkListItem } from '../../shared/contracts'
 
 function formatTimestampIso(ts: number): string {
   if (!ts || ts <= 0) return ''
@@ -21,6 +21,7 @@ export function formatWorksAsJson(works: WorkListItem[]): string {
     url: `https://www.douyin.com/video/${item.awemeId}`,
     title: item.title,
     authorName: item.authorName,
+    category: item.category ?? '',
     mediaType: item.mediaType,
     isLive: item.isLive,
     status: item.status,
@@ -37,6 +38,7 @@ export function formatWorksAsCsv(works: WorkListItem[]): string {
     'url',
     'title',
     'authorName',
+    'category',
     'mediaType',
     'status',
     'publishedAt',
@@ -51,6 +53,7 @@ export function formatWorksAsCsv(works: WorkListItem[]): string {
         escapeCsvCell(`https://www.douyin.com/video/${w.awemeId}`),
         escapeCsvCell(w.title),
         escapeCsvCell(w.authorName),
+        escapeCsvCell(w.category ?? ''),
         escapeCsvCell(w.mediaType),
         escapeCsvCell(w.status),
         escapeCsvCell(formatTimestampIso(w.publishedAt)),
@@ -65,14 +68,17 @@ export function formatWorksAsCsv(works: WorkListItem[]): string {
 export async function saveWorksExport(
   parentWindow: BrowserWindow | null,
   works: WorkListItem[],
-  format: ExportFormat
+  format: ExportFormat,
+  scope: LibraryScope = 'likes'
 ): Promise<ExportResult> {
   const { dialog } = await import('electron')
   const ext = format === 'csv' ? 'csv' : 'json'
   const dateStamp = new Date().toISOString().slice(0, 10)
+  const prefix = scope === 'collections' ? 'douyin-collections' : 'douyin-likes'
+  const title = scope === 'collections' ? '导出抖音收藏列表' : '导出抖音点赞列表'
   const options: Electron.SaveDialogOptions = {
-    title: '导出抖音点赞列表',
-    defaultPath: `douyin-likes-${dateStamp}.${ext}`,
+    title,
+    defaultPath: `${prefix}-${dateStamp}.${ext}`,
     filters: [
       format === 'csv'
         ? { name: 'CSV 表格文件', extensions: ['csv'] }

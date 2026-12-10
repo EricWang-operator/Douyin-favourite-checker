@@ -1,6 +1,8 @@
 import type { ErrorCode } from './errors'
 
 export type TimeDimension = 'liked' | 'published'
+export type LibraryScope = 'likes' | 'collections'
+export type AppView = 'likes' | 'collections' | 'stats'
 export type MediaType = 'video' | 'gallery'
 export type WorkStatus = 'ok' | 'unavailable'
 export type LikedAtSource = 'cursor_ms' | 'published_fallback'
@@ -11,6 +13,10 @@ export type EngineStatus = 'stopped' | 'starting' | 'ready' | 'visible' | 'faile
 export type SyncMode = 'head' | 'history'
 export type SyncStatus = 'idle' | 'running' | 'paused' | 'completed' | 'error'
 export type AttentionKind = 'login' | 'verification'
+export type BatchActionStatus = 'idle' | 'running' | 'completed' | 'paused' | 'cancelled' | 'error'
+
+export const GITHUB_REPO = 'EricWang-operator/Douyin-favourite-checker'
+export const GITHUB_REPO_URL = `https://github.com/${GITHUB_REPO}`
 
 export interface Account {
   id: string
@@ -26,6 +32,8 @@ export interface WorkRecord {
   awemeId: string
   title: string
   authorName: string
+  authorSecUid?: string | null
+  authorAvatarUrl?: string | null
   publishedAt: number
   durationMs: number
   mediaType: MediaType
@@ -33,12 +41,16 @@ export interface WorkRecord {
   coverUrl: string | null
   localCoverPath: string | null
   status: WorkStatus
+  categoryL1?: string
+  categoryL2?: string
+  hashtags?: string[]
 }
 
 export interface WorkListItem {
   awemeId: string
   title: string
   authorName: string
+  authorAvatarUrl?: string | null
   publishedAt: number
   durationMs: number
   mediaType: MediaType
@@ -50,6 +62,18 @@ export interface WorkListItem {
   likedAtSource: LikedAtSource
   generation: number
   position: number
+  category?: string
+  categorySource?: 'video_tag' | 'inferred' | 'uncategorized'
+}
+
+export interface CollectionFolder {
+  folderId: string
+  name: string
+  coverUrl: string | null
+  remoteCount: number
+  syncedCount: number
+  sortOrder: number
+  updatedAt: number
 }
 
 export interface MonthBucket {
@@ -71,10 +95,14 @@ export interface TimelineSummary {
 
 export interface WorksQuery {
   accountId: string
+  scope?: LibraryScope
+  folderId?: string | null
   dimension: TimeDimension
   year?: number | 'unknown' | null
   month?: number | null
   mediaType?: 'all' | MediaType
+  authorName?: string | null
+  category?: string | null
   search?: string
   sort?: SortOrder
   offset?: number
@@ -88,6 +116,7 @@ export interface WorksPage {
 
 export interface SyncState {
   accountId: string
+  scope: LibraryScope
   mode: SyncMode | null
   status: SyncStatus
   tailCursor: string
@@ -101,6 +130,94 @@ export interface SyncState {
   message: string | null
   errorCode: ErrorCode | null
   attentionRequired: AttentionKind | null
+}
+
+export interface BatchRemoveRequest {
+  accountId: string
+  scope: LibraryScope
+  awemeIds: string[]
+}
+
+export interface BatchFailedItem {
+  awemeId: string
+  code: ErrorCode
+  message: string
+}
+
+export interface BatchActionState {
+  accountId: string
+  scope: LibraryScope
+  status: BatchActionStatus
+  total: number
+  processed: number
+  succeeded: number
+  failed: number
+  currentAwemeId: string | null
+  succeededIds: string[]
+  failedItems: BatchFailedItem[]
+  message: string | null
+  errorCode: ErrorCode | null
+  attentionRequired: AttentionKind | null
+}
+
+export interface YearlyTrendPoint {
+  year: number
+  likedCount: number
+  collectedCount: number
+}
+
+export interface AuthorStatItem {
+  authorName: string
+  authorAvatarUrl: string | null
+  likedCount: number
+  collectedCount: number
+  totalUniqueCount: number
+}
+
+export interface CategoryStatItem {
+  category: string
+  count: number
+  percentage: number
+  videoTagCount: number
+  inferredCount: number
+}
+
+export interface DurationBucketItem {
+  key: 'short' | 'medium' | 'long' | 'extra_long' | 'gallery'
+  label: string
+  count: number
+  percentage: number
+}
+
+export interface AnalyticsSummary {
+  accountId: string
+  dimension: TimeDimension
+  totals: {
+    likedCount: number
+    collectedCount: number
+    uniqueWorksCount: number
+    uniqueAuthorsCount: number
+    collectionFoldersCount: number
+    videoCount: number
+    galleryCount: number
+    liveCount: number
+    earliestYear: number | null
+    latestYear: number | null
+  }
+  yearlyTrends: YearlyTrendPoint[]
+  topAuthorsByLikes: AuthorStatItem[]
+  topAuthorsByCollections: AuthorStatItem[]
+  topAuthorsCombined: AuthorStatItem[]
+  categoriesByLikes: CategoryStatItem[]
+  categoriesByCollections: CategoryStatItem[]
+  categoriesCombined: CategoryStatItem[]
+  categorySourceStats: {
+    videoTagCount: number
+    inferredCount: number
+    uncategorizedCount: number
+    totalCount: number
+  }
+  durationBreakdown: DurationBucketItem[]
 }
 
 export interface MediaImage {
@@ -144,6 +261,8 @@ export interface AppSnapshot {
   accounts: Account[]
   activeAccountId: string | null
   syncState: SyncState | null
+  collectionSyncState: SyncState | null
+  batchState: BatchActionState | null
   preferences: Preferences
   engineStatus: EngineStatus
   appVersion: string
@@ -160,6 +279,11 @@ export interface ExportResult {
 export type MenuCommand =
   | 'sync:head'
   | 'sync:history'
+  | 'sync:collectionsHead'
+  | 'sync:collectionsHistory'
+  | 'nav:likes'
+  | 'nav:collections'
+  | 'nav:stats'
   | 'export:works'
   | 'view:focusSearch'
   | 'view:toggleTheme'

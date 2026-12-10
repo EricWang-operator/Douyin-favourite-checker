@@ -1,6 +1,6 @@
-import type { UpdateInfo } from '../shared/contracts'
+import { GITHUB_REPO, type UpdateInfo } from '../shared/contracts'
 
-export const GITHUB_REPO = 'EricWang-operator/Douyin-favourite-checker'
+export { GITHUB_REPO }
 
 export function parseSemver(version: string): [number, number, number] | null {
   const match = /^v?(\d+)\.(\d+)\.(\d+)/.exec(version.trim())

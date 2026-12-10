@@ -1,6 +1,5 @@
 import { app, Menu, shell, type BrowserWindow, type MenuItemConstructorOptions } from 'electron'
-import type { MenuCommand } from '../shared/contracts'
-import { GITHUB_REPO } from './updater'
+import { GITHUB_REPO_URL, type MenuCommand } from '../shared/contracts'
 
 export function buildAppMenu(params: {
   getMainWindow: () => BrowserWindow | null
@@ -53,6 +52,15 @@ export function buildAppMenu(params: {
         },
         { type: 'separator' },
         {
+          label: '更新最新收藏',
+          click: () => params.sendCommand('sync:collectionsHead')
+        },
+        {
+          label: '同步全部收藏夹',
+          click: () => params.sendCommand('sync:collectionsHistory')
+        },
+        { type: 'separator' },
+        {
           label: '导出当前列表…',
           accelerator: 'CmdOrCtrl+E',
           click: () => params.sendCommand('export:works')
@@ -76,6 +84,22 @@ export function buildAppMenu(params: {
     {
       label: '视图',
       submenu: [
+        {
+          label: '我的点赞',
+          accelerator: 'CmdOrCtrl+1',
+          click: () => params.sendCommand('nav:likes')
+        },
+        {
+          label: '我的收藏夹',
+          accelerator: 'CmdOrCtrl+2',
+          click: () => params.sendCommand('nav:collections')
+        },
+        {
+          label: '数据统计',
+          accelerator: 'CmdOrCtrl+3',
+          click: () => params.sendCommand('nav:stats')
+        },
+        { type: 'separator' },
         {
           label: '搜索标题或作者',
           accelerator: 'CmdOrCtrl+F',
@@ -116,7 +140,7 @@ export function buildAppMenu(params: {
         {
           label: '访问 GitHub 仓库',
           click: () => {
-            void shell.openExternal(`https://github.com/${GITHUB_REPO}`)
+            void shell.openExternal(GITHUB_REPO_URL)
           }
         }
       ]

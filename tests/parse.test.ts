@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
+  parseActionResponse,
+  parseCollectFoldersPage,
+  parseCollectionPage,
   parseIdentity,
   parseLikedPage,
   parseMediaDetail,
@@ -114,5 +117,84 @@ describe('Douyin parser', () => {
     } catch (e) {
       expect((e as AppError).code).toBe('CONTENT_UNAVAILABLE')
     }
+  })
+
+  it('extracts video_tag, text_extra hashtags, collection pages, folders, and mutation envelopes', () => {
+    const rawCol = JSON.stringify({
+      status_code: 0,
+      has_more: 1,
+      cursor: 20,
+      aweme_list: [
+        {
+          aweme_id: '7399999999999999999',
+          desc: '手工拉面太香了 #美食探店',
+          create_time: 1710000000,
+          author: {
+            nickname: '吃货博主',
+            sec_uid: 'MS4wLjABAAAA_AUTHOR_1',
+            avatar_thumb: { url_list: ['https://p3-pc-sign.douyinpic.com/a.jpg'] }
+          },
+          video_tag: [
+            { tag_id: 2001, tag_name: '美食', level: 1 },
+            { tag_id: 2001001, tag_name: '美食探店', level: 2 }
+          ],
+          text_extra: [{ hashtag_name: '手工拉面' }],
+          video: { duration: 42000 }
+        }
+      ]
+    })
+    const parsedCol = parseCollectionPage(parseResponse(rawCol, 200, { operation: 'collections' }))
+    expect(parsedCol.hasMore).toBe(true)
+    expect(parsedCol.cursor).toBe('20')
+    expect(parsedCol.items[0]?.categoryL1).toBe('美食')
+    expect(parsedCol.items[0]?.categoryL2).toBe('美食探店')
+    expect(parsedCol.items[0]?.hashtags).toEqual(['手工拉面', '美食探店'])
+    expect(parsedCol.items[0]?.authorAvatarUrl).toBe('https://p3-pc-sign.douyinpic.com/a.jpg')
+
+    const foldersRes = parseCollectFoldersPage(
+      parseResponse(
+        JSON.stringify({
+          status_code: 0,
+          has_more: false,
+          cursor: 0,
+          total_number: 1,
+          collects_list: [
+            {
+              collects_id_str: '7123456789012345678',
+              collects_name: '宝藏食谱',
+              total_number: 12,
+              cover: { url_list: ['https://p3-pc-sign.douyinpic.com/folder.jpg'] }
+            }
+          ]
+        }),
+        200,
+        { operation: 'collectFolders' }
+      )
+    )
+    expect(foldersRes.hasMore).toBe(false)
+    expect(foldersRes.folders).toHaveLength(1)
+    expect(foldersRes.folders[0]?.name).toBe('宝藏食谱')
+    expect(foldersRes.folders[0]?.remoteCount).toBe(12)
+
+    // Empty collects_list=null should parse cleanly
+    const emptyFolders = parseCollectFoldersPage(
+      parseResponse(
+        JSON.stringify({ status_code: 0, has_more: false, cursor: 0, collects_list: null }),
+        200,
+        { operation: 'collectFolders' }
+      )
+    )
+    expect(emptyFolders.folders).toEqual([])
+
+    // Unlike / uncollect return minimal status_code=0 envelope which must be accepted
+    const unlikeData = parseResponse('{"status_code":0,"status_msg":""}', 200, {
+      operation: 'unlike'
+    })
+    expect(parseActionResponse(unlikeData, 'unlike')).toEqual({ ok: true })
+
+    // status_code=8 on unlike must classify as AUTH_REQUIRED
+    expect(() =>
+      parseResponse('{"status_code":8,"status_msg":"user not login"}', 200, { operation: 'unlike' })
+    ).toThrowError(AppError)
   })
 })

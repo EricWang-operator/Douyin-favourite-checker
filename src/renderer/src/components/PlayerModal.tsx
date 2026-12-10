@@ -7,22 +7,27 @@ import {
   ExternalLink,
   Loader2,
   Sparkles,
+  Tag,
+  Trash2,
   X
 } from 'lucide-react'
-import type { MediaDetail, WorkListItem } from '../../../shared/contracts'
+import type { LibraryScope, MediaDetail, WorkListItem } from '../../../shared/contracts'
 import { formatYearMonthDate } from '../utils/format'
 
 interface PlayerModalProps {
   accountId: string
+  scope: LibraryScope
   item: WorkListItem
   hasPrev: boolean
   hasNext: boolean
   playbackRate: number
+  batchBusy: boolean
   onClose: () => void
   onPrev: () => void
   onNext: () => void
   onPlaybackRateChange: (rate: number) => void
   onOpenInBrowser: (awemeId: string) => void
+  onRemoveSingle: (awemeId: string) => void
 }
 
 export function PlayerModal(props: PlayerModalProps) {
@@ -33,8 +38,12 @@ export function PlayerModal(props: PlayerModalProps) {
   const [slideIdx, setSlideIdx] = useState(0)
   const [playLive, setPlayLive] = useState(true)
   const [copied, setCopied] = useState(false)
+  const [confirmRemove, setConfirmRemove] = useState(false)
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const audioRef = useRef<HTMLAudioElement | null>(null)
+
+  const actionLabel = props.scope === 'collections' ? '取消收藏' : '取消喜欢'
+  const timeLabel = props.scope === 'collections' ? '收藏时间' : '点赞时间'
 
   useEffect(() => {
     let active = true
@@ -43,6 +52,7 @@ export function PlayerModal(props: PlayerModalProps) {
     setDetail(null)
     setVideoIdx(0)
     setSlideIdx(0)
+    setConfirmRemove(false)
 
     window.dfc
       .resolveMedia(props.accountId, props.item.awemeId)
@@ -262,7 +272,7 @@ export function PlayerModal(props: PlayerModalProps) {
                   <div>作品发布：{formatYearMonthDate(props.item.publishedAt)}</div>
                   {props.item.approxLikedAt > 0 && (
                     <div>
-                      点赞时间（{props.item.likedAtSource === 'cursor_ms' ? '游标估算' : '按发布兜底'}）：
+                      {timeLabel}（{props.item.likedAtSource === 'cursor_ms' ? '游标估算' : '按发布兜底'}）：
                       {formatYearMonthDate(props.item.approxLikedAt)}
                     </div>
                   )}
@@ -277,6 +287,13 @@ export function PlayerModal(props: PlayerModalProps) {
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {props.item.category && (
+              <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-zinc-800 text-zinc-300 text-[11px]">
+                <Tag className="w-3 h-3 text-rose-400" />
+                <span>{props.item.category}</span>
+              </div>
+            )}
 
             <p className="text-xs text-zinc-200 leading-relaxed whitespace-pre-wrap break-words">
               {props.item.title || '无标题作品'}
@@ -324,6 +341,39 @@ export function PlayerModal(props: PlayerModalProps) {
                 <span>浏览器打开</span>
               </button>
             </div>
+
+            {!confirmRemove ? (
+              <button
+                type="button"
+                disabled={props.batchBusy}
+                onClick={() => setConfirmRemove(true)}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs bg-zinc-800/80 hover:bg-rose-500/20 text-zinc-300 hover:text-rose-300 disabled:opacity-40 transition"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{actionLabel}此作品</span>
+              </button>
+            ) : (
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmRemove(false)}
+                  className="px-3 py-1.5 rounded-lg text-xs bg-zinc-800 text-zinc-300 hover:bg-zinc-700 transition"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmRemove(false)
+                    props.onRemoveSingle(props.item.awemeId)
+                  }}
+                  className="px-3 py-1.5 rounded-lg text-xs bg-rose-600 text-white font-medium hover:bg-rose-700 transition"
+                >
+                  确认{actionLabel}
+                </button>
+              </div>
+            )}
+
             <div className="text-[10px] text-zinc-500 text-center">
               快捷键：空格 暂停/继续 · ↑/↓ 切换上下条 · Esc 关闭
             </div>

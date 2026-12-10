@@ -1,4 +1,5 @@
 import JSONbigFactory from 'json-bigint'
+import { extractHashtagsFromText } from '../../shared/categories'
 import type { MediaDetail, MediaImage, WorkRecord } from '../../shared/contracts'
 import { AppError } from '../../shared/errors'
 import type { Operation } from './page-request'
@@ -29,6 +30,20 @@ export const MEDIA_CDN_HOSTS = [
 
 const RISK_CODES = new Set(['8', '2154', '2156', '10000', '10001'])
 const ENVELOPE_KEYS = new Set(['status_code', 'status_msg', 'message', 'extra', 'log_pb', 'logid', 'log_id'])
+const BARE_ENVELOPE_OPS = new Set<Operation>([
+  'likes',
+  'detail',
+  'collections',
+  'collectFolders',
+  'collectFolderVideos'
+])
+
+export interface ParsedCollectionFolder {
+  folderId: string
+  name: string
+  coverUrl: string | null
+  remoteCount: number
+}
 
 export function safeMediaUrl(value: unknown): string | null {
   if (typeof value !== 'string' || value.length > 16_384) return null
@@ -82,7 +97,7 @@ export function numericId(value: unknown): string {
 function pageCursor(value: unknown, hasMore: boolean): string {
   const cursor = numericId(value ?? (hasMore ? undefined : '0'))
   if (hasMore && /^0+$/.test(cursor)) {
-    throw new AppError('INVALID_RESPONSE', '仍有更多点赞记录但分页游标已归零，已保留断点')
+    throw new AppError('INVALID_RESPONSE', '仍有更多记录但分页游标已归零，已保留断点')
   }
   return cursor
 }
@@ -107,14 +122,21 @@ export function assertBusinessResponse(
     )
   }
 
-  if (code === '2053' && context.workId && context.operation === 'detail') {
-    throw new AppError('CONTENT_UNAVAILABLE', '该作品当前不可访问（可能已删除或转为私密）。', 'envelope.2053')
+  if (
+    (code === '2053' || code === '2149') &&
+    (context.operation === 'detail' || context.operation === 'unlike' || context.operation === 'uncollect')
+  ) {
+    throw new AppError('CONTENT_UNAVAILABLE', '该作品当前不可访问（可能已删除或转为私密）。', `envelope.${code}`)
+  }
+
+  if (code === '8' && (context.operation === 'unlike' || context.operation === 'uncollect')) {
+    throw new AppError('AUTH_REQUIRED', '登录态已失效，请在抖音窗口重新登录后再操作。', 'envelope.8')
   }
 
   if (RISK_CODES.has(code ?? '') && context.operation !== 'self') {
     throw new AppError(
       'UPSTREAM_RISK_CONTROL',
-      '平台暂时限制了接口读取（风控），已保留断点，请稍候或打开抖音窗口核验。',
+      '平台暂时限制了接口操作（风控），已保留当前进度，请稍候或打开抖音窗口核验。',
       'envelope.risk_code'
     )
   }
@@ -122,14 +144,15 @@ export function assertBusinessResponse(
   if (code !== null && code !== '0') {
     throw new AppError(
       'AUTH_REQUIRED',
-      '接口拒绝了当前请求，请检查抖音登录状态或验证。',
+      msgText ? `接口拒绝了当前请求（${msgText}），请检查抖音登录状态或验证。` : '接口拒绝了当前请求，请检查抖音登录状态或验证。',
       'envelope.rejected'
     )
   }
 
   const keys = Object.keys(data)
   if (
-    (context.operation === 'likes' || context.operation === 'detail') &&
+    context.operation &&
+    BARE_ENVELOPE_OPS.has(context.operation) &&
     keys.length > 0 &&
     keys.every((k) => ENVELOPE_KEYS.has(k))
   ) {
@@ -189,9 +212,13 @@ export function parseResponse(
     )
   }
   if (!body.trim()) {
+    const isRiskLike =
+      context.operation === 'detail' ||
+      context.operation === 'unlike' ||
+      context.operation === 'uncollect'
     throw new AppError(
-      context.operation === 'detail' ? 'UPSTREAM_RISK_CONTROL' : 'EMPTY_RESPONSE',
-      '平台返回空响应，进度未推进。',
+      isRiskLike ? 'UPSTREAM_RISK_CONTROL' : 'EMPTY_RESPONSE',
+      '平台返回空响应，当前操作未完成。',
       'body.empty'
     )
   }
@@ -209,8 +236,12 @@ export function parseResponse(
 
   const data = decoded as Obj
   if (!Object.keys(data).length) {
+    const isRiskLike =
+      context.operation === 'detail' ||
+      context.operation === 'unlike' ||
+      context.operation === 'uncollect'
     throw new AppError(
-      context.operation === 'detail' ? 'UPSTREAM_RISK_CONTROL' : 'EMPTY_RESPONSE',
+      isRiskLike ? 'UPSTREAM_RISK_CONTROL' : 'EMPTY_RESPONSE',
       '平台返回空对象响应，进度未推进。',
       'payload.empty_object'
     )
@@ -235,6 +266,48 @@ export function parseIdentity(data: Obj): { secUid: string; nickname: string; av
   }
 }
 
+function parseVideoTags(raw: unknown): { categoryL1: string; categoryL2: string } {
+  if (!Array.isArray(raw)) return { categoryL1: '', categoryL2: '' }
+  let categoryL1 = ''
+  let categoryL2 = ''
+  let firstNonEmpty = ''
+  for (const entry of raw) {
+    const obj = asObj(entry)
+    const name = asText(obj.tag_name).trim().slice(0, 64)
+    if (!name) continue
+    const level = Number(obj.level)
+    if (!firstNonEmpty && level !== 0) firstNonEmpty = name
+    if (level === 1 && !categoryL1) categoryL1 = name
+    else if (level === 2 && !categoryL2) categoryL2 = name
+  }
+  return {
+    categoryL1: categoryL1 || firstNonEmpty,
+    categoryL2
+  }
+}
+
+function parseHashtags(data: Obj, title: string): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  const extras = Array.isArray(data.text_extra) ? data.text_extra : []
+  for (const item of extras) {
+    const tag = asText(asObj(item).hashtag_name).trim().slice(0, 48)
+    if (tag && !seen.has(tag)) {
+      seen.add(tag)
+      out.push(tag)
+      if (out.length >= 20) return out
+    }
+  }
+  for (const tag of extractHashtagsFromText(title)) {
+    if (!seen.has(tag)) {
+      seen.add(tag)
+      out.push(tag)
+      if (out.length >= 20) break
+    }
+  }
+  return out
+}
+
 export function parseWork(value: unknown): Omit<WorkRecord, 'localCoverPath' | 'status'> {
   const data = asObj(value)
   const video = asObj(data.video)
@@ -253,10 +326,20 @@ export function parseWork(value: unknown): Omit<WorkRecord, 'localCoverPath' | '
         ? video.duration
         : 0
 
+  const title = asText(data.desc).slice(0, 20_000)
+  const { categoryL1, categoryL2 } = parseVideoTags(data.video_tag)
+  const hashtags = parseHashtags(data, title)
+  const authorSecUid =
+    typeof author.sec_uid === 'string' && author.sec_uid.length <= 200 ? author.sec_uid : null
+
   return {
     awemeId: numericId(data.aweme_id),
-    title: asText(data.desc).slice(0, 20_000),
+    title,
     authorName: asText(author.nickname).slice(0, 500),
+    authorSecUid,
+    authorAvatarUrl:
+      firstUrl(asObj(author.avatar_thumb).url_list) ??
+      firstUrl(asObj(author.avatar_medium).url_list),
     publishedAt: Number.isSafeInteger(rawCreateTime) && rawCreateTime > 0 ? rawCreateTime : 0,
     durationMs: Number.isSafeInteger(rawDuration) && rawDuration > 0 ? rawDuration : 0,
     mediaType: images.length > 0 ? 'gallery' : 'video',
@@ -264,7 +347,10 @@ export function parseWork(value: unknown): Omit<WorkRecord, 'localCoverPath' | '
     coverUrl:
       firstUrl(asObj(video.cover).url_list) ??
       firstUrl(asObj(video.origin_cover).url_list) ??
-      firstUrl(asObj(images[0]).url_list)
+      firstUrl(asObj(images[0]).url_list),
+    categoryL1,
+    categoryL2,
+    hashtags
   }
 }
 
@@ -300,6 +386,87 @@ export function parseLikedPage(
     }
   }
   return { items, cursor, hasMore }
+}
+
+export function parseCollectionPage(
+  data: Obj,
+  options: { allowEmpty?: boolean; operation?: 'collections' | 'collectFolderVideos' } = {}
+): { items: Array<Omit<WorkRecord, 'localCoverPath' | 'status'>>; cursor: string; hasMore: boolean } {
+  const op = options.operation ?? 'collections'
+  assertBusinessResponse(data, { operation: op })
+  const rawHasMore = data.has_more
+  if (rawHasMore !== undefined && ![0, 1, false, true, '0', '1'].includes(rawHasMore)) {
+    throw new AppError('INVALID_RESPONSE', '收藏列表接口缺少有效的 has_more 标记，断点未推进。')
+  }
+  const hasMore = rawHasMore === 1 || rawHasMore === true || rawHasMore === '1'
+
+  const rawList = data.aweme_list
+  if (rawList !== null && rawList !== undefined && !Array.isArray(rawList)) {
+    throw new AppError('INVALID_RESPONSE', '收藏列表 aweme_list 格式异常，断点未推进。')
+  }
+  const list = Array.isArray(rawList) ? rawList : []
+  const rawCursor = data.cursor ?? data.max_cursor
+
+  if (list.length === 0 && hasMore) {
+    if (!options.allowEmpty) {
+      throw new AppError('EMPTY_PAGE', '收藏列表返回空页但仍标记有更多内容，已保留断点。')
+    }
+    if (rawCursor == null || /^0+$/.test(String(rawCursor))) {
+      throw new AppError('EMPTY_PAGE', '收藏列表空页缺少有效的下一页游标。')
+    }
+  }
+
+  const cursor = pageCursor(rawCursor, hasMore)
+  const items: Array<Omit<WorkRecord, 'localCoverPath' | 'status'>> = []
+  for (const row of list) {
+    try {
+      items.push(parseWork(row))
+    } catch {
+      // Skip malformed single item without breaking the page
+    }
+  }
+  return { items, cursor, hasMore }
+}
+
+export function parseCollectFoldersPage(data: Obj): {
+  folders: ParsedCollectionFolder[]
+  cursor: string
+  hasMore: boolean
+} {
+  assertBusinessResponse(data, { operation: 'collectFolders' })
+  const rawHasMore = data.has_more
+  const hasMore = rawHasMore === 1 || rawHasMore === true || rawHasMore === '1'
+  const rawList = data.collects_list
+  if (rawList !== null && rawList !== undefined && !Array.isArray(rawList)) {
+    throw new AppError('INVALID_RESPONSE', '收藏夹列表 collects_list 格式异常。')
+  }
+  const list = Array.isArray(rawList) ? rawList : []
+  const folders: ParsedCollectionFolder[] = []
+  for (const entry of list) {
+    const obj = asObj(entry)
+    try {
+      const folderId = numericId(obj.collects_id_str ?? obj.collects_id)
+      const name = asText(obj.collects_name).trim().slice(0, 120) || '未命名收藏夹'
+      const rawCount = Number(obj.total_number ?? obj.media_count ?? obj.item_count ?? 0)
+      folders.push({
+        folderId,
+        name,
+        coverUrl:
+          firstUrl(asObj(obj.cover).url_list) ??
+          firstUrl(asObj(obj.app_cover).url_list),
+        remoteCount: Number.isFinite(rawCount) && rawCount >= 0 ? Math.floor(rawCount) : 0
+      })
+    } catch {
+      // Skip malformed folder entry
+    }
+  }
+  const cursor = pageCursor(data.cursor, hasMore)
+  return { folders, cursor, hasMore }
+}
+
+export function parseActionResponse(data: Obj, operation: 'unlike' | 'uncollect'): { ok: true } {
+  assertBusinessResponse(data, { operation })
+  return { ok: true }
 }
 
 export function parseMediaDetail(data: Obj, workId: string): MediaDetail {

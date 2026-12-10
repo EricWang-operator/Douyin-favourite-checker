@@ -5,7 +5,15 @@ import { AppError } from '../../shared/errors'
 import { quietMediaScript } from './page-media'
 import { buildPageScript, serializeForScript, type Operation } from './page-request'
 import { pageStateScript, type PageState } from './page-state'
-import { parseIdentity, parseLikedPage, parseMediaDetail, parseResponse } from './parse'
+import {
+  parseActionResponse,
+  parseCollectFoldersPage,
+  parseCollectionPage,
+  parseIdentity,
+  parseLikedPage,
+  parseMediaDetail,
+  parseResponse
+} from './parse'
 import { logEvent } from '../diagnostics'
 
 const DOUYIN_ALLOWED_HOSTS = ['douyin.com', 'bytedance.com', 'snssdk.com', 'toutiao.com']
@@ -27,6 +35,14 @@ function isAllowedPage(value: string): boolean {
 }
 
 type PageReply = { id?: unknown; error?: unknown; body?: unknown; status?: unknown }
+
+export interface EngineRequestOptions {
+  allowEmpty?: boolean
+  skipPageStateCheck?: boolean
+  method?: 'GET' | 'POST'
+  body?: Record<string, string>
+  csrf?: boolean
+}
 
 export interface EngineAttentionEvent {
   type: 'auth-cookie-changed' | 'required' | 'closed'
@@ -381,7 +397,7 @@ export class DouyinEngine {
     accountId: string,
     operation: Operation,
     parameters: Record<string, string> = {},
-    options: { allowEmpty?: boolean; skipPageStateCheck?: boolean } = {}
+    options: EngineRequestOptions = {}
   ): Promise<Record<string, any>> {
     const task = this.activeQueue.then(() => this.performRequest(accountId, operation, parameters, options))
     this.activeQueue = task.catch(() => undefined)
@@ -392,7 +408,7 @@ export class DouyinEngine {
     accountId: string,
     operation: Operation,
     parameters: Record<string, string>,
-    options: { allowEmpty?: boolean; skipPageStateCheck?: boolean }
+    options: EngineRequestOptions
   ): Promise<Record<string, any>> {
     const id = randomUUID()
     const timeoutMs = 15_000
@@ -441,7 +457,15 @@ export class DouyinEngine {
       const reply = await Promise.race([
         this.executeInPage<PageReply>(
           win,
-          buildPageScript({ id, operation, parameters, timeout: timeoutMs })
+          buildPageScript({
+            id,
+            operation,
+            parameters,
+            body: options.body,
+            method: options.method,
+            csrf: options.csrf,
+            timeout: timeoutMs
+          })
         ),
         cancelled
       ])
@@ -470,11 +494,16 @@ export class DouyinEngine {
 
       const data = parseResponse(reply.body, reply.status, {
         operation,
-        workId: parameters.aweme_id
+        workId: parameters.aweme_id ?? options.body?.aweme_id
       })
 
       if (operation === 'self') parseIdentity(data)
       if (operation === 'likes') parseLikedPage(data, { allowEmpty: options.allowEmpty ?? true })
+      if (operation === 'collections' || operation === 'collectFolderVideos') {
+        parseCollectionPage(data, { allowEmpty: options.allowEmpty ?? true, operation })
+      }
+      if (operation === 'collectFolders') parseCollectFoldersPage(data)
+      if (operation === 'unlike' || operation === 'uncollect') parseActionResponse(data, operation)
       if (operation === 'detail' && parameters.aweme_id) parseMediaDetail(data, parameters.aweme_id)
 
       if (!canSkipScan) {

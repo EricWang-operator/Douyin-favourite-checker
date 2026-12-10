@@ -11,14 +11,16 @@ import {
   Trash2,
   X
 } from 'lucide-react'
-import type {
-  Account,
-  ExportFormat,
-  Preferences,
-  SyncSpeed,
-  ThemePreference,
-  TimeDimension,
-  UpdateInfo
+import {
+  GITHUB_REPO_URL,
+  type Account,
+  type ExportFormat,
+  type LibraryScope,
+  type Preferences,
+  type SyncSpeed,
+  type ThemePreference,
+  type TimeDimension,
+  type UpdateInfo
 } from '../../../shared/contracts'
 
 interface SettingsModalProps {
@@ -32,7 +34,7 @@ interface SettingsModalProps {
   onVerifyAccount: () => void
   onLogoutAccount: () => void
   onDeleteAccount: () => void
-  onResetHistoryCursor: () => void
+  onResetHistoryCursor: (scope: LibraryScope) => void
   onExportWorks: (format: ExportFormat) => Promise<void>
   onOpenDataDir: () => void
   onExportDiagnostics: () => Promise<void>
@@ -115,7 +117,7 @@ export function SettingsModal(props: SettingsModalProps) {
                 }
                 className="px-2.5 py-1.5 rounded-lg bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-800 dark:text-zinc-100"
               >
-                <option value="liked">按点赞年份（估算）</option>
+                <option value="liked">按点赞/收藏年份（估算）</option>
                 <option value="published">按作品发布年份</option>
               </select>
             </div>
@@ -169,11 +171,19 @@ export function SettingsModal(props: SettingsModalProps) {
                 </button>
                 <button
                   type="button"
-                  onClick={props.onResetHistoryCursor}
+                  onClick={() => props.onResetHistoryCursor('likes')}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 font-medium transition"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  <span>重置历史同步断点</span>
+                  <span>重置点赞断点</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => props.onResetHistoryCursor('collections')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 font-medium transition"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>重置收藏断点</span>
                 </button>
                 <button
                   type="button"
@@ -288,11 +298,7 @@ export function SettingsModal(props: SettingsModalProps) {
             )}
             <button
               type="button"
-              onClick={() =>
-                props.onOpenExternal(
-                  'https://github.com/EricWang-operator/Douyin-favourite-checker'
-                )
-              }
+              onClick={() => props.onOpenExternal(GITHUB_REPO_URL)}
               className="text-[11px] text-rose-500 hover:underline"
             >
               访问 GitHub 开源仓库 →

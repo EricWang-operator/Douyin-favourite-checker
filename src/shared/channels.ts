@@ -10,9 +10,13 @@ export const IPC = {
   SYNC_PAUSE: 'sync:pause',
   SYNC_STOP: 'sync:stop',
   SYNC_RESET_HISTORY: 'sync:resetHistory',
+  BATCH_REMOVE_START: 'batch:removeStart',
+  BATCH_REMOVE_CANCEL: 'batch:removeCancel',
   LIBRARY_TIMELINE: 'library:timeline',
+  LIBRARY_FOLDERS: 'library:folders',
   LIBRARY_QUERY: 'library:query',
   LIBRARY_RANDOM: 'library:random',
+  ANALYTICS_SUMMARY: 'analytics:summary',
   MEDIA_RESOLVE: 'media:resolve',
   MEDIA_OPEN_IN_BROWSER: 'media:openInBrowser',
   EXPORT_WORKS: 'export:works',
@@ -23,6 +27,7 @@ export const IPC = {
   UPDATER_CHECK: 'updater:check',
   EVENT_SNAPSHOT: 'event:snapshot',
   EVENT_SYNC_PROGRESS: 'event:syncProgress',
+  EVENT_BATCH_PROGRESS: 'event:batchProgress',
   EVENT_ATTENTION: 'event:attention',
   EVENT_MENU_COMMAND: 'event:menuCommand'
 } as const

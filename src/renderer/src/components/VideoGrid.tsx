@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { ExternalLink, Film, Images, Play, Sparkles } from 'lucide-react'
+import { Check, ExternalLink, Film, Images, Play, Sparkles } from 'lucide-react'
 import type { TimeDimension, WorkListItem } from '../../../shared/contracts'
 import { formatDuration, formatYearMonthDate } from '../utils/format'
 
@@ -9,8 +9,11 @@ interface VideoGridProps {
   dimension: TimeDimension
   hasMore: boolean
   loadingMore: boolean
+  selectionMode: boolean
+  selectedIds: Set<string>
   onLoadMore: () => void
   onSelectWork: (item: WorkListItem) => void
+  onToggleSelect: (awemeId: string, shiftKey: boolean) => void
   onOpenInBrowser: (awemeId: string) => void
 }
 
@@ -63,7 +66,7 @@ export function VideoGrid(props: VideoGridProps) {
   }, [virtualRows, rowCount, props.hasMore, props.loadingMore, props.onLoadMore])
 
   return (
-    <div ref={parentRef} className="flex-1 overflow-y-auto px-4 py-4">
+    <div ref={parentRef} className="flex-1 overflow-y-auto px-4 pt-4 pb-14">
       <div
         style={{
           height: `${rowVirtualizer.getTotalSize()}px`,
@@ -99,12 +102,23 @@ export function VideoGrid(props: VideoGridProps) {
                     props.dimension === 'liked' && item.approxLikedAt > 0
                       ? item.approxLikedAt
                       : item.publishedAt
+                  const isSelected = props.selectionMode && props.selectedIds.has(item.awemeId)
 
                   return (
                     <div
                       key={item.awemeId}
-                      onClick={() => props.onSelectWork(item)}
-                      className="group rounded-xl overflow-hidden bg-zinc-50 dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800/80 hover:border-rose-400/70 dark:hover:border-rose-500/60 hover:shadow-md transition cursor-pointer flex flex-col"
+                      onClick={(e) => {
+                        if (props.selectionMode) {
+                          props.onToggleSelect(item.awemeId, e.shiftKey)
+                        } else {
+                          props.onSelectWork(item)
+                        }
+                      }}
+                      className={`group rounded-xl overflow-hidden bg-zinc-50 dark:bg-zinc-900 border transition cursor-pointer flex flex-col ${
+                        isSelected
+                          ? 'border-rose-500 ring-2 ring-rose-500/70 shadow-md'
+                          : 'border-zinc-200/80 dark:border-zinc-800/80 hover:border-rose-400/70 dark:hover:border-rose-500/60 hover:shadow-md'
+                      }`}
                     >
                       <div className="relative aspect-[3/4] bg-zinc-200/70 dark:bg-zinc-800 overflow-hidden">
                         {coverSrc ? (
@@ -117,7 +131,9 @@ export function VideoGrid(props: VideoGridProps) {
                                 setFallbackCoverIds((prev) => ({ ...prev, [item.awemeId]: true }))
                               }
                             }}
-                            className="w-full h-full object-cover group-hover:scale-[1.03] transition duration-300"
+                            className={`w-full h-full object-cover transition duration-300 ${
+                              isSelected ? 'scale-[1.02] brightness-90' : 'group-hover:scale-[1.03]'
+                            }`}
                           />
                         ) : (
                           <div className="w-full h-full flex items-center justify-center text-zinc-400">
@@ -125,9 +141,20 @@ export function VideoGrid(props: VideoGridProps) {
                           </div>
                         )}
 
-                        {/* Top badges */}
+                        {/* Top badges / Selection checkbox */}
                         <div className="absolute top-2 left-2 right-2 flex items-center justify-between gap-1 pointer-events-none">
                           <div className="flex items-center gap-1">
+                            {props.selectionMode && (
+                              <span
+                                className={`w-5 h-5 rounded-full flex items-center justify-center border shadow-xs transition ${
+                                  isSelected
+                                    ? 'bg-rose-500 border-rose-500 text-white'
+                                    : 'bg-black/45 border-white/80 text-transparent backdrop-blur-xs'
+                                }`}
+                              >
+                                <Check className="w-3.5 h-3.5 stroke-[2.8]" />
+                              </span>
+                            )}
                             {item.mediaType === 'gallery' && (
                               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-black/60 backdrop-blur-xs text-[10px] font-medium text-white">
                                 <Images className="w-3 h-3" />
@@ -163,9 +190,23 @@ export function VideoGrid(props: VideoGridProps) {
 
                         {/* Hover action overlay */}
                         <div className="absolute inset-0 bg-black/20 opacity-0 group-hover:opacity-100 transition flex items-center justify-center">
-                          <div className="w-10 h-10 rounded-full bg-white/90 text-zinc-900 flex items-center justify-center shadow-lg">
-                            <Play className="w-5 h-5 fill-current ml-0.5" />
-                          </div>
+                          {props.selectionMode ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                props.onSelectWork(item)
+                              }}
+                              title="预览播放该作品"
+                              className="w-9 h-9 rounded-full bg-white/90 text-zinc-900 hover:bg-white flex items-center justify-center shadow-lg transition"
+                            >
+                              <Play className="w-4 h-4 fill-current ml-0.5" />
+                            </button>
+                          ) : (
+                            <div className="w-10 h-10 rounded-full bg-white/90 text-zinc-900 flex items-center justify-center shadow-lg">
+                              <Play className="w-5 h-5 fill-current ml-0.5" />
+                            </div>
+                          )}
                           <button
                             type="button"
                             onClick={(e) => {

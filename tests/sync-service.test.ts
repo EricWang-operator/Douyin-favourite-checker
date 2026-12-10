@@ -265,4 +265,110 @@ describe('SyncService', () => {
     expect(store.getSyncState('acc-1').totalItems).toBe(1)
     store.close()
   })
+
+  it('syncs collections list along with custom collection folders and folder videos', async () => {
+    const store = new Store(':memory:')
+    store.createAccount('acc-1')
+    store.updateAccountIdentity('acc-1', {
+      secUid: 'MS4wLjABAAAA_COL_TEST',
+      nickname: '收藏测试',
+      avatarUrl: null
+    })
+
+    const opsSeen: string[] = []
+    let colCalls = 0
+    const service = new SyncService({
+      db: makeFakeDb(store) as any,
+      engine: {
+        request: async (_acc, op) => {
+          opsSeen.push(op)
+          if (op === 'collectFolders') {
+            return {
+              status_code: 0,
+              has_more: false,
+              cursor: 0,
+              collects_list: [
+                {
+                  collects_id_str: '88001',
+                  collects_name: '稍后再看',
+                  total_number: 1
+                }
+              ]
+            }
+          }
+          if (op === 'collections') {
+            colCalls++
+            return {
+              status_code: 0,
+              has_more: 0,
+              cursor: 1,
+              aweme_list: [
+                {
+                  aweme_id: '7001',
+                  desc: '收藏视频1 #科技数码',
+                  create_time: 1715000000,
+                  author: { nickname: '数码达人' },
+                  video_tag: [{ tag_name: '科技', level: 1 }],
+                  video: { duration: 30000 }
+                }
+              ]
+            }
+          }
+          if (op === 'collectFolderVideos') {
+            return {
+              status_code: 0,
+              has_more: 0,
+              cursor: 1,
+              aweme_list: [
+                {
+                  aweme_id: '7001',
+                  desc: '收藏视频1 #科技数码',
+                  create_time: 1715000000,
+                  author: { nickname: '数码达人' },
+                  video_tag: [{ tag_name: '科技', level: 1 }],
+                  video: { duration: 30000 }
+                }
+              ]
+            }
+          }
+          return {}
+        },
+        cancel: () => {},
+        release: () => {},
+        getStatus: () => 'ready'
+      },
+      onStateChanged: () => {},
+      timing: FAST_TIMING
+    })
+
+    await service.start('acc-1', 'history', 'collections')
+    while (service.isRunning()) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
+
+    const colState = store.getSyncState('acc-1', 'collections')
+    expect(colState.status).toBe('completed')
+    expect(colState.historyDone).toBe(true)
+    expect(colState.totalItems).toBe(1)
+    expect(colCalls).toBe(2) // 1 page + 1 double end-of-list confirmation
+    expect(opsSeen).toContain('collectFolders')
+    expect(opsSeen).toContain('collections')
+    expect(opsSeen).toContain('collectFolderVideos')
+
+    const folders = store.listCollectionFolders('acc-1')
+    expect(folders).toHaveLength(1)
+    expect(folders[0]?.name).toBe('稍后再看')
+    expect(folders[0]?.syncedCount).toBe(1)
+
+    const folderWorks = store.queryWorks({
+      accountId: 'acc-1',
+      scope: 'collections',
+      folderId: '88001',
+      dimension: 'liked'
+    })
+    expect(folderWorks.total).toBe(1)
+    expect(folderWorks.items[0]?.awemeId).toBe('7001')
+
+    store.close()
+  })
 })

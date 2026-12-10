@@ -1,5 +1,8 @@
 import type {
   Account,
+  AnalyticsSummary,
+  CollectionFolder,
+  LibraryScope,
   Preferences,
   SyncMode,
   SyncState,
@@ -9,7 +12,13 @@ import type {
   WorksPage,
   WorksQuery
 } from '../../shared/contracts'
-import type { SaveLikedPageInput, SaveLikedPageResult, StorageStats, Store } from './database'
+import type {
+  SaveCollectionFolderInput,
+  SaveLikedPageInput,
+  SaveLikedPageResult,
+  StorageStats,
+  Store
+} from './database'
 
 export interface StorageMethods {
   listAccounts: () => Account[]
@@ -20,23 +29,36 @@ export interface StorageMethods {
     identity: { secUid: string; nickname: string; avatarUrl: string | null }
   ) => Account
   deleteAccount: (accountId: string) => string[]
-  getSyncState: (accountId: string) => SyncState
+  getSyncState: (accountId: string, scope?: LibraryScope) => SyncState
   updateSyncState: (
     accountId: string,
-    patch: Parameters<Store['updateSyncState']>[1]
+    patch: Parameters<Store['updateSyncState']>[1],
+    scope?: LibraryScope
   ) => SyncState
-  getNextGeneration: (accountId: string, mode: SyncMode) => number
-  resetHistoryCursor: (accountId: string) => SyncState
+  getNextGeneration: (accountId: string, mode: SyncMode, scope?: LibraryScope) => number
+  resetHistoryCursor: (accountId: string, scope?: LibraryScope) => SyncState
   saveLikedPage: (input: SaveLikedPageInput) => SaveLikedPageResult
+  saveCollectionFolders: (accountId: string, folders: SaveCollectionFolderInput[]) => CollectionFolder[]
+  saveCollectionFolderItems: (
+    input: Parameters<Store['saveCollectionFolderItems']>[0]
+  ) => { savedCount: number }
+  listCollectionFolders: (accountId: string) => CollectionFolder[]
+  removeItemsLocally: (accountId: string, scope: LibraryScope, awemeIds: string[]) => string[]
   setLocalCover: (awemeId: string, filename: string) => void
   getLocalCover: (awemeId: string) => string | null
   listPendingCoverDownloads: (limit?: number) => Array<{ awemeId: string; coverUrl: string }>
   markWorkUnavailable: (awemeId: string) => void
   updateWorkCover: (awemeId: string, coverUrl: string) => void
-  getTimelineSummary: (accountId: string, dimension: TimeDimension) => TimelineSummary
+  getTimelineSummary: (
+    accountId: string,
+    dimension: TimeDimension,
+    scope?: LibraryScope,
+    folderId?: string | null
+  ) => TimelineSummary
   queryWorks: (query: WorksQuery) => WorksPage
   getRandomWork: (query: WorksQuery) => WorkListItem | null
   exportWorks: (query: WorksQuery) => WorkListItem[]
+  getAnalytics: (accountId: string, dimension?: TimeDimension) => AnalyticsSummary
   getPreferences: () => Preferences
   updatePreferences: (patch: Partial<Preferences>) => Preferences
   getStats: () => StorageStats
