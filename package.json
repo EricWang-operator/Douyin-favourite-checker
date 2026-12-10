@@ -1,6 +1,6 @@
 {
   "name": "douyin-favourite-checker",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "A macOS desktop app to archive, browse by year, and replay your Douyin liked videos locally.",
   "license": "MIT",
   "main": "out/main/index.cjs",

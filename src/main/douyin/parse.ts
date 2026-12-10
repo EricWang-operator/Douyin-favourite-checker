@@ -32,6 +32,7 @@ const RISK_CODES = new Set(['8', '2154', '2156', '10000', '10001'])
 const ENVELOPE_KEYS = new Set(['status_code', 'status_msg', 'message', 'extra', 'log_pb', 'logid', 'log_id'])
 const BARE_ENVELOPE_OPS = new Set<Operation>([
   'likes',
+  'posts',
   'detail',
   'collections',
   'collectFolders',
@@ -79,6 +80,35 @@ function nonempty(value: unknown): boolean {
   if (typeof value === 'string') return value.trim().length > 0
   if (value && typeof value === 'object') return Object.keys(value).length > 0
   return !!value
+}
+
+function nonNegInt(value: unknown): number {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (/^\d+$/.test(trimmed)) {
+      const parsed = Number(trimmed)
+      return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0
+    }
+  }
+  return 0
+}
+
+function optionalNonNegInt(value: unknown): number | null {
+  if (value == null || value === '') return null
+  if (typeof value === 'number') {
+    return Number.isFinite(value) && value >= 0 ? Math.floor(value) : null
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (/^\d+$/.test(trimmed)) {
+      const parsed = Number(trimmed)
+      return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null
+    }
+  }
+  return null
 }
 
 export function numericId(value: unknown): string {
@@ -254,7 +284,15 @@ export function parseResponse(
   return data
 }
 
-export function parseIdentity(data: Obj): { secUid: string; nickname: string; avatarUrl: string | null } {
+export function parseIdentity(data: Obj): {
+  secUid: string
+  nickname: string
+  avatarUrl: string | null
+  followerCount: number | null
+  followingCount: number | null
+  totalFavorited: number | null
+  awemeCount: number | null
+} {
   const user = asObj(data.user)
   if (typeof user.sec_uid !== 'string' || !/^[A-Za-z0-9_-]{8,200}$/.test(user.sec_uid)) {
     throw new AppError('AUTH_REQUIRED', '尚未登录抖音账号，请打开登录窗口完成扫码。', 'payload.identity')
@@ -262,7 +300,11 @@ export function parseIdentity(data: Obj): { secUid: string; nickname: string; av
   return {
     secUid: user.sec_uid,
     nickname: asText(user.nickname).slice(0, 120) || '抖音用户',
-    avatarUrl: firstUrl(asObj(user.avatar_thumb).url_list)
+    avatarUrl: firstUrl(asObj(user.avatar_thumb).url_list),
+    followerCount: optionalNonNegInt(user.follower_count ?? user.mplatform_followers_count),
+    followingCount: optionalNonNegInt(user.following_count),
+    totalFavorited: optionalNonNegInt(user.total_favorited),
+    awemeCount: optionalNonNegInt(user.aweme_count)
   }
 }
 
@@ -332,6 +374,10 @@ export function parseWork(value: unknown): Omit<WorkRecord, 'localCoverPath' | '
   const authorSecUid =
     typeof author.sec_uid === 'string' && author.sec_uid.length <= 200 ? author.sec_uid : null
 
+  const statistics = asObj(data.statistics)
+  const hasStats = Object.keys(statistics).length > 0
+  const statusObj = asObj(data.status)
+
   return {
     awemeId: numericId(data.aweme_id),
     title,
@@ -350,7 +396,21 @@ export function parseWork(value: unknown): Omit<WorkRecord, 'localCoverPath' | '
       firstUrl(asObj(images[0]).url_list),
     categoryL1,
     categoryL2,
-    hashtags
+    hashtags,
+    ...(hasStats
+      ? {
+          metrics: {
+            diggCount: nonNegInt(statistics.digg_count),
+            commentCount: nonNegInt(statistics.comment_count),
+            collectCount: nonNegInt(statistics.collect_count),
+            shareCount: nonNegInt(statistics.share_count),
+            playCount: nonNegInt(statistics.play_count),
+            downloadCount: nonNegInt(statistics.download_count)
+          }
+        }
+      : {}),
+    isTop: data.is_top === 1 || data.is_top === true,
+    privateStatus: nonNegInt(statusObj.private_status)
   }
 }
 
@@ -388,31 +448,34 @@ export function parseLikedPage(
   return { items, cursor, hasMore }
 }
 
-export function parseCollectionPage(
+function parseCursorWorkListPage(
   data: Obj,
-  options: { allowEmpty?: boolean; operation?: 'collections' | 'collectFolderVideos' } = {}
+  operation: 'collections' | 'collectFolderVideos' | 'posts',
+  label: string,
+  options: { allowEmpty?: boolean; preferMaxCursor?: boolean } = {}
 ): { items: Array<Omit<WorkRecord, 'localCoverPath' | 'status'>>; cursor: string; hasMore: boolean } {
-  const op = options.operation ?? 'collections'
-  assertBusinessResponse(data, { operation: op })
+  assertBusinessResponse(data, { operation })
   const rawHasMore = data.has_more
   if (rawHasMore !== undefined && ![0, 1, false, true, '0', '1'].includes(rawHasMore)) {
-    throw new AppError('INVALID_RESPONSE', '收藏列表接口缺少有效的 has_more 标记，断点未推进。')
+    throw new AppError('INVALID_RESPONSE', `${label}接口缺少有效的 has_more 标记，断点未推进。`)
   }
   const hasMore = rawHasMore === 1 || rawHasMore === true || rawHasMore === '1'
 
   const rawList = data.aweme_list
   if (rawList !== null && rawList !== undefined && !Array.isArray(rawList)) {
-    throw new AppError('INVALID_RESPONSE', '收藏列表 aweme_list 格式异常，断点未推进。')
+    throw new AppError('INVALID_RESPONSE', `${label} aweme_list 格式异常，断点未推进。`)
   }
   const list = Array.isArray(rawList) ? rawList : []
-  const rawCursor = data.cursor ?? data.max_cursor
+  const rawCursor = options.preferMaxCursor
+    ? (data.max_cursor ?? data.cursor)
+    : (data.cursor ?? data.max_cursor)
 
   if (list.length === 0 && hasMore) {
     if (!options.allowEmpty) {
-      throw new AppError('EMPTY_PAGE', '收藏列表返回空页但仍标记有更多内容，已保留断点。')
+      throw new AppError('EMPTY_PAGE', `${label}返回空页但仍标记有更多内容，已保留断点。`)
     }
     if (rawCursor == null || /^0+$/.test(String(rawCursor))) {
-      throw new AppError('EMPTY_PAGE', '收藏列表空页缺少有效的下一页游标。')
+      throw new AppError('EMPTY_PAGE', `${label}空页缺少有效的下一页游标。`)
     }
   }
 
@@ -422,10 +485,30 @@ export function parseCollectionPage(
     try {
       items.push(parseWork(row))
     } catch {
-      // Skip malformed single item without breaking the page
+      // Skip malformed single item without breaking the whole page
     }
   }
   return { items, cursor, hasMore }
+}
+
+export function parseCollectionPage(
+  data: Obj,
+  options: { allowEmpty?: boolean; operation?: 'collections' | 'collectFolderVideos' } = {}
+): { items: Array<Omit<WorkRecord, 'localCoverPath' | 'status'>>; cursor: string; hasMore: boolean } {
+  return parseCursorWorkListPage(data, options.operation ?? 'collections', '收藏列表', {
+    allowEmpty: options.allowEmpty,
+    preferMaxCursor: false
+  })
+}
+
+export function parsePostsPage(
+  data: Obj,
+  options: { allowEmpty?: boolean } = {}
+): { items: Array<Omit<WorkRecord, 'localCoverPath' | 'status'>>; cursor: string; hasMore: boolean } {
+  return parseCursorWorkListPage(data, 'posts', '发布作品列表', {
+    allowEmpty: options.allowEmpty,
+    preferMaxCursor: true
+  })
 }
 
 export function parseCollectFoldersPage(data: Obj): {

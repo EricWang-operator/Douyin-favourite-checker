@@ -27,7 +27,13 @@ export function formatWorksAsJson(works: WorkListItem[]): string {
     status: item.status,
     publishedAt: formatTimestampIso(item.publishedAt),
     approxLikedAt: formatTimestampIso(item.approxLikedAt),
-    likedAtSource: item.likedAtSource
+    likedAtSource: item.likedAtSource,
+    diggCount: item.diggCount,
+    commentCount: item.commentCount,
+    collectCount: item.collectCount,
+    shareCount: item.shareCount,
+    playCount: item.playCount,
+    downloadCount: item.downloadCount
   }))
   return JSON.stringify(payload, null, 2)
 }
@@ -43,7 +49,13 @@ export function formatWorksAsCsv(works: WorkListItem[]): string {
     'status',
     'publishedAt',
     'approxLikedAt',
-    'likedAtSource'
+    'likedAtSource',
+    'diggCount',
+    'commentCount',
+    'collectCount',
+    'shareCount',
+    'playCount',
+    'downloadCount'
   ]
   const lines = [headers.join(',')]
   for (const w of works) {
@@ -58,7 +70,13 @@ export function formatWorksAsCsv(works: WorkListItem[]): string {
         escapeCsvCell(w.status),
         escapeCsvCell(formatTimestampIso(w.publishedAt)),
         escapeCsvCell(formatTimestampIso(w.approxLikedAt)),
-        escapeCsvCell(w.likedAtSource)
+        escapeCsvCell(w.likedAtSource),
+        escapeCsvCell(w.diggCount),
+        escapeCsvCell(w.commentCount),
+        escapeCsvCell(w.collectCount),
+        escapeCsvCell(w.shareCount),
+        escapeCsvCell(w.playCount),
+        escapeCsvCell(w.downloadCount)
       ].join(',')
     )
   }
@@ -74,8 +92,18 @@ export async function saveWorksExport(
   const { dialog } = await import('electron')
   const ext = format === 'csv' ? 'csv' : 'json'
   const dateStamp = new Date().toISOString().slice(0, 10)
-  const prefix = scope === 'collections' ? 'douyin-collections' : 'douyin-likes'
-  const title = scope === 'collections' ? '导出抖音收藏列表' : '导出抖音点赞列表'
+  const prefix =
+    scope === 'collections'
+      ? 'douyin-collections'
+      : scope === 'posts'
+        ? 'douyin-posts'
+        : 'douyin-likes'
+  const title =
+    scope === 'collections'
+      ? '导出抖音收藏列表'
+      : scope === 'posts'
+        ? '导出我发布的抖音作品'
+        : '导出抖音点赞列表'
   const options: Electron.SaveDialogOptions = {
     title,
     defaultPath: `${prefix}-${dateStamp}.${ext}`,

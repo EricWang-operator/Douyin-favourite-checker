@@ -6,6 +6,7 @@ import {
   parseIdentity,
   parseLikedPage,
   parseMediaDetail,
+  parsePostsPage,
   parseResponse,
   safeMediaUrl
 } from '../src/main/douyin/parse'
@@ -196,5 +197,49 @@ describe('Douyin parser', () => {
     expect(() =>
       parseResponse('{"status_code":8,"status_msg":"user not login"}', 200, { operation: 'unlike' })
     ).toThrowError(AppError)
+  })
+
+  it('parses user identity profile stats and posts pages with bigint-string statistics', () => {
+    const identity = parseIdentity({
+      user: {
+        sec_uid: 'MS4wLjABAAAA_CREATOR_01',
+        nickname: '创作者小王',
+        avatar_thumb: { url_list: ['https://p3-pc-sign.douyinpic.com/avatar.jpg'] },
+        follower_count: '128000',
+        following_count: 95,
+        total_favorited: '2500000',
+        aweme_count: 42
+      }
+    })
+    expect(identity.followerCount).toBe(128000)
+    expect(identity.followingCount).toBe(95)
+    expect(identity.totalFavorited).toBe(2500000)
+    expect(identity.awemeCount).toBe(42)
+
+    const rawPosts =
+      '{"status_code":0,"has_more":1,"max_cursor":1715000000000,"aweme_list":[{"aweme_id":7400000000000000123,"desc":"我的第一个Vlog #日常","create_time":1715000000,"is_top":1,"status":{"private_status":2},"author":{"nickname":"创作者小王"},"video":{"duration":45000,"cover":{"url_list":["https://p3-pc-sign.douyinpic.com/post.jpg"]}},"statistics":{"digg_count":1520,"comment_count":"88","collect_count":310,"share_count":45,"play_count":28000,"download_count":12}}]}'
+    const postsRes = parsePostsPage(parseResponse(rawPosts, 200, { operation: 'posts' }))
+    expect(postsRes.hasMore).toBe(true)
+    expect(postsRes.cursor).toBe('1715000000000')
+    expect(postsRes.items).toHaveLength(1)
+    expect(postsRes.items[0]?.awemeId).toBe('7400000000000000123')
+    expect(postsRes.items[0]?.isTop).toBe(true)
+    expect(postsRes.items[0]?.privateStatus).toBe(2)
+    expect(postsRes.items[0]?.metrics).toEqual({
+      diggCount: 1520,
+      commentCount: 88,
+      collectCount: 310,
+      shareCount: 45,
+      playCount: 28000,
+      downloadCount: 12
+    })
+
+    const emptyPosts = parsePostsPage(
+      parseResponse(JSON.stringify({ status_code: 0, has_more: 0, max_cursor: 0, aweme_list: null }), 200, {
+        operation: 'posts'
+      })
+    )
+    expect(emptyPosts.items).toEqual([])
+    expect(emptyPosts.hasMore).toBe(false)
   })
 })

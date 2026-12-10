@@ -12,6 +12,7 @@ import {
   parseIdentity,
   parseLikedPage,
   parseMediaDetail,
+  parsePostsPage,
   parseResponse
 } from './parse'
 import { logEvent } from '../diagnostics'
@@ -499,6 +500,7 @@ export class DouyinEngine {
 
       if (operation === 'self') parseIdentity(data)
       if (operation === 'likes') parseLikedPage(data, { allowEmpty: options.allowEmpty ?? true })
+      if (operation === 'posts') parsePostsPage(data, { allowEmpty: options.allowEmpty ?? true })
       if (operation === 'collections' || operation === 'collectFolderVideos') {
         parseCollectionPage(data, { allowEmpty: options.allowEmpty ?? true, operation })
       }

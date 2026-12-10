@@ -1,6 +1,7 @@
 export type Operation =
   | 'self'
   | 'likes'
+  | 'posts'
   | 'detail'
   | 'collections'
   | 'collectFolders'
@@ -23,6 +24,7 @@ async function requestInPage(request: PageRequest) {
   const paths: Record<Operation, string> = {
     self: '/aweme/v1/web/user/profile/self/',
     likes: '/aweme/v1/web/aweme/favorite/',
+    posts: '/aweme/v1/web/aweme/post/',
     detail: '/aweme/v1/web/aweme/detail/',
     collections: '/aweme/v1/web/aweme/listcollection/',
     collectFolders: '/aweme/v1/web/collects/list/',

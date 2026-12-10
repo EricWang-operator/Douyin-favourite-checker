@@ -2,6 +2,7 @@ import { app, BrowserWindow, ipcMain, nativeTheme, protocol, shell } from 'elect
 import { join } from 'node:path'
 import { IPC } from '../shared/channels'
 import type {
+  AccountCreateOptions,
   AppSnapshot,
   BatchActionState,
   BatchRemoveRequest,
@@ -57,6 +58,7 @@ let mediaService: MediaService | null = null
 let activeAccountId: string | null = null
 let latestLikesSyncState: SyncState | null = null
 let latestCollectionSyncState: SyncState | null = null
+let latestPostSyncState: SyncState | null = null
 let latestBatchState: BatchActionState | null = null
 let currentSyncSpeed: SyncSpeed = 'fast'
 let quitting = false
@@ -73,7 +75,9 @@ async function buildSnapshot(): Promise<AppSnapshot> {
   }
   const accounts = await storage.call('listAccounts')
   if (!activeAccountId || !accounts.some((a) => a.id === activeAccountId)) {
-    activeAccountId = accounts[0]?.id ?? null
+    const fallbackId = accounts[0]?.id ?? null
+    activeAccountId = fallbackId
+    await storage.call('setActiveAccountId', fallbackId)
   }
   const syncState = activeAccountId
     ? latestLikesSyncState && latestLikesSyncState.accountId === activeAccountId
@@ -84,6 +88,11 @@ async function buildSnapshot(): Promise<AppSnapshot> {
     ? latestCollectionSyncState && latestCollectionSyncState.accountId === activeAccountId
       ? latestCollectionSyncState
       : await storage.call('getSyncState', activeAccountId, 'collections')
+    : null
+  const postSyncState = activeAccountId
+    ? latestPostSyncState && latestPostSyncState.accountId === activeAccountId
+      ? latestPostSyncState
+      : await storage.call('getSyncState', activeAccountId, 'posts')
     : null
   const batchState =
     activeAccountId && latestBatchState && latestBatchState.accountId === activeAccountId
@@ -96,6 +105,7 @@ async function buildSnapshot(): Promise<AppSnapshot> {
     activeAccountId,
     syncState,
     collectionSyncState,
+    postSyncState,
     batchState,
     preferences,
     engineStatus: engine?.getStatus() ?? 'stopped',
@@ -183,27 +193,63 @@ function isSafeGithubUrl(urlStr: string): boolean {
 }
 
 function normalizeScope(scope?: LibraryScope): LibraryScope {
-  return scope === 'collections' ? 'collections' : 'likes'
+  if (scope === 'collections') return 'collections'
+  if (scope === 'posts') return 'posts'
+  return 'likes'
+}
+
+function assertNoActiveTaskForAccountSwitch(): void {
+  if (syncService?.isRunning() || batchActionService?.isRunning()) {
+    throw new AppError('BUSY', '当前有同步或批量任务正在运行，请先暂停或停止后再切换账号')
+  }
+}
+
+async function switchActiveAccount(targetId: string): Promise<void> {
+  if (engine?.getActiveAccountId() && engine.getActiveAccountId() !== targetId) {
+    engine.release(false)
+  }
+  activeAccountId = targetId
+  await storage!.call('setActiveAccountId', targetId)
+  latestLikesSyncState = await storage!.call('getSyncState', targetId, 'likes')
+  latestCollectionSyncState = await storage!.call('getSyncState', targetId, 'collections')
+  latestPostSyncState = await storage!.call('getSyncState', targetId, 'posts')
+  if (latestBatchState && latestBatchState.accountId !== targetId) {
+    latestBatchState = null
+  }
 }
 
 function registerIpcHandlers(dataRoot: string): void {
   ipcMain.handle(IPC.APP_GET_SNAPSHOT, () => buildSnapshot())
 
-  ipcMain.handle(IPC.ACCOUNT_CREATE, async () => {
-    const account = await storage!.call('createAccount')
-    activeAccountId = account.id
-    latestLikesSyncState = await storage!.call('getSyncState', account.id, 'likes')
-    latestCollectionSyncState = await storage!.call('getSyncState', account.id, 'collections')
+  ipcMain.handle(IPC.ACCOUNT_CREATE, async (_e, options?: AccountCreateOptions) => {
+    assertNoActiveTaskForAccountSwitch()
+    let account = null
+    if (options?.reuseEmpty) {
+      const existing = await storage!.call('listAccounts')
+      account =
+        existing.find(
+          (a) => !a.secUid && a.likesCount === 0 && a.collectionsCount === 0 && a.postsCount === 0
+        ) ?? null
+    }
+    if (!account) {
+      account = await storage!.call('createAccount')
+    }
+    await switchActiveAccount(account.id)
     await broadcastSnapshot()
+    if (options?.openLogin) {
+      await authService!.openLoginWindow(account.id)
+    }
     return account
   })
 
   ipcMain.handle(IPC.ACCOUNT_SELECT, async (_e, accountId: string) => {
+    if (accountId === activeAccountId) {
+      return buildSnapshot()
+    }
+    assertNoActiveTaskForAccountSwitch()
     const acc = await storage!.call('getAccount', accountId)
     if (!acc) throw new AppError('STORAGE_ERROR', '账号不存在')
-    activeAccountId = acc.id
-    latestLikesSyncState = await storage!.call('getSyncState', acc.id, 'likes')
-    latestCollectionSyncState = await storage!.call('getSyncState', acc.id, 'collections')
+    await switchActiveAccount(acc.id)
     await broadcastSnapshot()
     return buildSnapshot()
   })
@@ -211,9 +257,16 @@ function registerIpcHandlers(dataRoot: string): void {
   ipcMain.handle(IPC.ACCOUNT_OPEN_LOGIN, async (_e, accountId?: string) => {
     let targetId = accountId || activeAccountId
     if (!targetId) {
+      assertNoActiveTaskForAccountSwitch()
       const created = await storage!.call('createAccount')
       targetId = created.id
-      activeAccountId = created.id
+      await switchActiveAccount(created.id)
+      await broadcastSnapshot()
+    } else if (targetId !== activeAccountId) {
+      assertNoActiveTaskForAccountSwitch()
+      const acc = await storage!.call('getAccount', targetId)
+      if (!acc) throw new AppError('STORAGE_ERROR', '账号不存在')
+      await switchActiveAccount(targetId)
       await broadcastSnapshot()
     }
     await authService!.openLoginWindow(targetId)
@@ -227,6 +280,12 @@ function registerIpcHandlers(dataRoot: string): void {
   })
 
   ipcMain.handle(IPC.ACCOUNT_LOGOUT, async (_e, accountId: string) => {
+    if (
+      (syncService?.isRunning() && syncService.getActiveAccountId() === accountId) ||
+      (batchActionService?.isRunning() && batchActionService.getState()?.accountId === accountId)
+    ) {
+      throw new AppError('BUSY', '请先停止当前账号的同步或批量任务后再退出登录')
+    }
     await authService!.logoutAccount(accountId)
     await broadcastSnapshot()
     return true
@@ -245,7 +304,9 @@ function registerIpcHandlers(dataRoot: string): void {
       activeAccountId = null
       latestLikesSyncState = null
       latestCollectionSyncState = null
+      latestPostSyncState = null
       latestBatchState = null
+      await storage!.call('setActiveAccountId', null)
     }
     await broadcastSnapshot()
     return true
@@ -280,6 +341,8 @@ function registerIpcHandlers(dataRoot: string): void {
     const state = await storage!.call('resetHistoryCursor', accountId, safeScope)
     if (safeScope === 'collections') {
       latestCollectionSyncState = state
+    } else if (safeScope === 'posts') {
+      latestPostSyncState = state
     } else {
       latestLikesSyncState = state
     }
@@ -288,9 +351,13 @@ function registerIpcHandlers(dataRoot: string): void {
   })
 
   ipcMain.handle(IPC.BATCH_REMOVE_START, async (_e, req: BatchRemoveRequest) => {
+    const safeScope = normalizeScope(req.scope)
+    if (safeScope === 'posts') {
+      throw new AppError('INVALID_RESPONSE', '发布作品列表不支持批量取消点赞或收藏操作')
+    }
     const state = await batchActionService!.startRemove({
       accountId: req.accountId,
-      scope: normalizeScope(req.scope),
+      scope: safeScope,
       awemeIds: Array.isArray(req.awemeIds) ? req.awemeIds : []
     })
     await broadcastSnapshot()
@@ -319,6 +386,10 @@ function registerIpcHandlers(dataRoot: string): void {
 
   ipcMain.handle(IPC.ANALYTICS_SUMMARY, (_e, accountId: string, dimension: TimeDimension) =>
     storage!.call('getAnalytics', accountId, dimension)
+  )
+
+  ipcMain.handle(IPC.ANALYTICS_PUBLISHED, (_e, accountId: string) =>
+    storage!.call('getPublishedAnalytics', accountId)
   )
 
   ipcMain.handle(IPC.MEDIA_RESOLVE, (_e, accountId: string, awemeId: string) =>
@@ -379,6 +450,7 @@ app.on('second-instance', () => {
 app.whenReady().then(async () => {
   const paths = resolveAppPaths()
   storage = new StorageClient(paths.dbPath)
+  activeAccountId = await storage.call('getActiveAccountId')
 
   engine = new DouyinEngine(
     () => {
@@ -397,9 +469,24 @@ app.whenReady().then(async () => {
     () => mainWindow
   )
 
-  authService = new AuthService(storage, engine, () => {
-    void broadcastSnapshot()
-  })
+  authService = new AuthService(
+    storage,
+    engine,
+    () => {
+      void broadcastSnapshot()
+    },
+    {
+      onAccountMerged: (fromId, toId) => {
+        if (activeAccountId === fromId) {
+          activeAccountId = toId
+          void storage?.call('setActiveAccountId', toId)
+        }
+      },
+      onAuthError: (accountId, error) => {
+        sendToRenderer(IPC.EVENT_AUTH_ERROR, { accountId, message: error.message })
+      }
+    }
+  )
 
   mediaService = new MediaService(paths.dataRoot, storage, engine)
   mediaService.registerProtocolsAndHeaders()
@@ -417,10 +504,14 @@ app.whenReady().then(async () => {
       mediaService?.setPaused(running || (batchActionService?.isRunning() ?? false))
     },
     onStateChanged: (state) => {
-      if (state.scope === 'collections') {
-        latestCollectionSyncState = state
-      } else {
-        latestLikesSyncState = state
+      if (state.accountId === activeAccountId) {
+        if (state.scope === 'collections') {
+          latestCollectionSyncState = state
+        } else if (state.scope === 'posts') {
+          latestPostSyncState = state
+        } else {
+          latestLikesSyncState = state
+        }
       }
       sendToRenderer(IPC.EVENT_SYNC_PROGRESS, state)
     },
@@ -451,6 +542,7 @@ app.whenReady().then(async () => {
               activeAccountId,
               'collections'
             )
+            latestPostSyncState = await storage!.call('getSyncState', activeAccountId, 'posts')
           }
           await broadcastSnapshot()
         })()

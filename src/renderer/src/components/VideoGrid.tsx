@@ -1,10 +1,24 @@
 import { useEffect, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { Check, ExternalLink, Film, Images, Play, Sparkles } from 'lucide-react'
-import type { TimeDimension, WorkListItem } from '../../../shared/contracts'
-import { formatDuration, formatYearMonthDate } from '../utils/format'
+import {
+  Bookmark,
+  Check,
+  ExternalLink,
+  Film,
+  Heart,
+  Images,
+  Lock,
+  MessageCircle,
+  Pin,
+  Play,
+  Share2,
+  Sparkles
+} from 'lucide-react'
+import type { LibraryScope, TimeDimension, WorkListItem } from '../../../shared/contracts'
+import { formatCompactNumber, formatDuration, formatYearMonthDate } from '../utils/format'
 
 interface VideoGridProps {
+  scope?: LibraryScope
   items: WorkListItem[]
   dimension: TimeDimension
   hasMore: boolean
@@ -44,10 +58,11 @@ export function VideoGrid(props: VideoGridProps) {
     return () => observer.disconnect()
   }, [])
 
+  const isPosts = props.scope === 'posts'
   const rowCount = Math.ceil(props.items.length / cols)
   const gap = 14
   const cardWidth = Math.max(140, (containerWidth - 32 - gap * (cols - 1)) / cols)
-  const estimatedRowHeight = Math.round(cardWidth * 1.33 + 68 + gap)
+  const estimatedRowHeight = Math.round(cardWidth * 1.33 + (isPosts ? 94 : 68) + gap)
 
   const rowVirtualizer = useVirtualizer({
     count: rowCount,
@@ -99,7 +114,7 @@ export function VideoGrid(props: VideoGridProps) {
                   const useRemote = fallbackCoverIds[item.awemeId]
                   const coverSrc = (!useRemote && item.localCoverUrl) || item.coverUrl
                   const displayTs =
-                    props.dimension === 'liked' && item.approxLikedAt > 0
+                    !isPosts && props.dimension === 'liked' && item.approxLikedAt > 0
                       ? item.approxLikedAt
                       : item.publishedAt
                   const isSelected = props.selectionMode && props.selectedIds.has(item.awemeId)
@@ -167,6 +182,18 @@ export function VideoGrid(props: VideoGridProps) {
                                 <span>实况</span>
                               </span>
                             )}
+                            {isPosts && item.isTop && (
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-violet-600/90 text-[10px] font-medium text-white">
+                                <Pin className="w-2.5 h-2.5" />
+                                <span>置顶</span>
+                              </span>
+                            )}
+                            {isPosts && item.privateStatus !== undefined && item.privateStatus > 0 && (
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-zinc-900/80 text-[10px] font-medium text-zinc-200">
+                                <Lock className="w-2.5 h-2.5" />
+                                <span>{item.privateStatus === 2 ? '好友' : '私密'}</span>
+                              </span>
+                            )}
                           </div>
 
                           {item.status === 'unavailable' && (
@@ -221,13 +248,40 @@ export function VideoGrid(props: VideoGridProps) {
                         </div>
                       </div>
 
-                      <div className="p-2.5 flex-1 flex flex-col justify-between gap-1">
+                      <div className="p-2.5 flex-1 flex flex-col justify-between gap-1.5">
                         <p className="text-xs font-medium text-zinc-800 dark:text-zinc-100 line-clamp-2 leading-snug">
                           {item.title || '无标题作品'}
                         </p>
-                        <div className="flex items-center justify-between gap-1 text-[11px] text-zinc-500 dark:text-zinc-400">
-                          <span className="truncate">@{item.authorName || '未知作者'}</span>
-                        </div>
+                        {isPosts ? (
+                          <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-zinc-200/60 dark:border-zinc-800/80 text-[10.5px] text-zinc-500 dark:text-zinc-400 tabular-nums">
+                            <span className="inline-flex items-center gap-0.5" title={`获赞 ${item.diggCount}`}>
+                              <Heart className="w-3 h-3 text-rose-500" />
+                              <span>{formatCompactNumber(item.diggCount)}</span>
+                            </span>
+                            <span className="inline-flex items-center gap-0.5" title={`评论 ${item.commentCount}`}>
+                              <MessageCircle className="w-3 h-3 text-sky-500" />
+                              <span>{formatCompactNumber(item.commentCount)}</span>
+                            </span>
+                            <span className="inline-flex items-center gap-0.5" title={`收藏 ${item.collectCount}`}>
+                              <Bookmark className="w-3 h-3 text-amber-500" />
+                              <span>{formatCompactNumber(item.collectCount)}</span>
+                            </span>
+                            <span className="inline-flex items-center gap-0.5" title={`分享 ${item.shareCount}`}>
+                              <Share2 className="w-3 h-3 text-emerald-500" />
+                              <span>{formatCompactNumber(item.shareCount)}</span>
+                            </span>
+                            {item.playCount > 0 && (
+                              <span className="inline-flex items-center gap-0.5" title={`播放 ${item.playCount}`}>
+                                <Play className="w-2.5 h-2.5 text-violet-500" />
+                                <span>{formatCompactNumber(item.playCount)}</span>
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="flex items-center justify-between gap-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+                            <span className="truncate">@{item.authorName || '未知作者'}</span>
+                          </div>
+                        )}
                       </div>
                     </div>
                   )

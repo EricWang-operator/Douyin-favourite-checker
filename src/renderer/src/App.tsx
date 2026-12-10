@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AlertTriangle, ArrowLeftRight, X } from 'lucide-react'
 import type {
   AnalyticsSummary,
   AppSnapshot,
@@ -9,6 +10,7 @@ import type {
   ExportFormat,
   LibraryScope,
   MediaType,
+  PublishedAnalyticsSummary,
   SortOrder,
   SyncSpeed,
   ThemePreference,
@@ -18,6 +20,7 @@ import type {
   WorkListItem,
   WorksQuery
 } from '../../shared/contracts'
+import { AccountSwitcherModal } from './components/AccountSwitcherModal'
 import { BatchActionBar } from './components/BatchActionBar'
 import { EmptyState } from './components/EmptyState'
 import { GitHubBadge } from './components/GitHubBadge'
@@ -28,6 +31,7 @@ import { StatsView } from './components/StatsView'
 import { SyncBanner } from './components/SyncBanner'
 import { Toolbar } from './components/Toolbar'
 import { VideoGrid } from './components/VideoGrid'
+import { extractIpcErrorMessage } from './utils/format'
 
 const EMPTY_TIMELINE: TimelineSummary = { totalCount: 0, unknownCount: 0, years: [] }
 const PAGE_SIZE = 120
@@ -58,11 +62,17 @@ export function App() {
 
   const [analytics, setAnalytics] = useState<AnalyticsSummary | null>(null)
   const [analyticsLoading, setAnalyticsLoading] = useState(false)
+  const [publishedAnalytics, setPublishedAnalytics] = useState<PublishedAnalyticsSummary | null>(null)
+  const [publishedAnalyticsLoading, setPublishedAnalyticsLoading] = useState(false)
+  const [statsTab, setStatsTab] = useState<'library' | 'published'>('library')
+  const [directPlayerItem, setDirectPlayerItem] = useState<WorkListItem | null>(null)
 
   const [attention, setAttention] = useState<AttentionKind | null>(null)
+  const [authNotice, setAuthNotice] = useState<string | null>(null)
   const [syncRefreshTick, setSyncRefreshTick] = useState(0)
   const [activePlayerIndex, setActivePlayerIndex] = useState<number | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [accountSwitcherOpen, setAccountSwitcherOpen] = useState(false)
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null)
   const [isDark, setIsDark] = useState(() =>
     typeof window !== 'undefined'
@@ -74,8 +84,15 @@ export function App() {
   const lastSyncRefreshRef = useRef(0)
   const wasSyncRunningRef = useRef(false)
   const lastSelectedIdRef = useRef<string | null>(null)
+  const activeAccountIdRef = useRef<string | null>(null)
+  const timelineReqIdRef = useRef(0)
+  const foldersReqIdRef = useRef(0)
+  const worksReqIdRef = useRef(0)
+  const analyticsReqIdRef = useRef(0)
+  const publishedAnalyticsReqIdRef = useRef(0)
 
-  const activeScope: LibraryScope = activeView === 'collections' ? 'collections' : 'likes'
+  const activeScope: LibraryScope =
+    activeView === 'collections' ? 'collections' : activeView === 'posts' ? 'posts' : 'likes'
 
   // Debounce search input
   useEffect(() => {
@@ -102,14 +119,21 @@ export function App() {
     [snapshot]
   )
 
+  useEffect(() => {
+    activeAccountIdRef.current = snapshot?.activeAccountId ?? null
+  }, [snapshot?.activeAccountId])
+
   const activeSyncState = useMemo(() => {
     if (!snapshot) return null
-    return activeScope === 'collections' ? snapshot.collectionSyncState : snapshot.syncState
+    if (activeScope === 'collections') return snapshot.collectionSyncState
+    if (activeScope === 'posts') return snapshot.postSyncState
+    return snapshot.syncState
   }, [snapshot, activeScope])
 
   const anySyncRunning = Boolean(
     snapshot?.syncState?.status === 'running' ||
-      snapshot?.collectionSyncState?.status === 'running'
+      snapshot?.collectionSyncState?.status === 'running' ||
+      snapshot?.postSyncState?.status === 'running'
   )
   const batchRunning = batchState?.status === 'running'
 
@@ -119,7 +143,7 @@ export function App() {
       accountId: activeAccount.id,
       scope: activeScope,
       folderId: activeScope === 'collections' ? selectedFolderId : null,
-      dimension,
+      dimension: activeScope === 'posts' ? 'published' : dimension,
       year: selectedYear,
       month: selectedMonth,
       mediaType,
@@ -151,35 +175,65 @@ export function App() {
       scope: LibraryScope,
       folderId: string | null
     ) => {
+      const reqId = ++timelineReqIdRef.current
       const summary = await window.dfc.getTimeline(accountId, dim, scope, folderId)
+      if (timelineReqIdRef.current !== reqId || activeAccountIdRef.current !== accountId) return
       setTimeline(summary)
     },
     []
   )
 
   const refreshFolders = useCallback(async (accountId: string) => {
+    const reqId = ++foldersReqIdRef.current
     const folders = await window.dfc.getCollectionFolders(accountId)
+    if (foldersReqIdRef.current !== reqId || activeAccountIdRef.current !== accountId) return
     setCollectionFolders(folders)
   }, [])
 
   const refreshAnalytics = useCallback(async (accountId: string, dim: TimeDimension) => {
+    const reqId = ++analyticsReqIdRef.current
     setAnalyticsLoading(true)
     try {
       const summary = await window.dfc.getAnalytics(accountId, dim)
+      if (analyticsReqIdRef.current !== reqId || activeAccountIdRef.current !== accountId) return
       setAnalytics(summary)
     } finally {
-      setAnalyticsLoading(false)
+      if (analyticsReqIdRef.current === reqId) {
+        setAnalyticsLoading(false)
+      }
+    }
+  }, [])
+
+  const refreshPublishedAnalytics = useCallback(async (accountId: string) => {
+    const reqId = ++publishedAnalyticsReqIdRef.current
+    setPublishedAnalyticsLoading(true)
+    try {
+      const summary = await window.dfc.getPublishedAnalytics(accountId)
+      if (
+        publishedAnalyticsReqIdRef.current !== reqId ||
+        activeAccountIdRef.current !== accountId
+      ) {
+        return
+      }
+      setPublishedAnalytics(summary)
+    } finally {
+      if (publishedAnalyticsReqIdRef.current === reqId) {
+        setPublishedAnalyticsLoading(false)
+      }
     }
   }, [])
 
   const refreshFirstPage = useCallback(async (query: WorksQuery) => {
+    const reqId = ++worksReqIdRef.current
     const res = await window.dfc.queryWorks({ ...query, offset: 0, limit: PAGE_SIZE })
+    if (worksReqIdRef.current !== reqId || activeAccountIdRef.current !== query.accountId) return
     setItems(res.items)
     setTotalMatching(res.total)
   }, [])
 
   const loadMore = useCallback(async () => {
     if (!currentQuery || loadingMore || items.length >= totalMatching) return
+    const reqId = ++worksReqIdRef.current
     setLoadingMore(true)
     try {
       const res = await window.dfc.queryWorks({
@@ -187,10 +241,15 @@ export function App() {
         offset: items.length,
         limit: PAGE_SIZE
       })
+      if (worksReqIdRef.current !== reqId || activeAccountIdRef.current !== currentQuery.accountId) {
+        return
+      }
       setItems((prev) => [...prev, ...res.items])
       setTotalMatching(res.total)
     } finally {
-      setLoadingMore(false)
+      if (worksReqIdRef.current === reqId) {
+        setLoadingMore(false)
+      }
     }
   }, [currentQuery, loadingMore, items.length, totalMatching])
 
@@ -199,18 +258,89 @@ export function App() {
     lastSelectedIdRef.current = null
   }, [])
 
+  const resetAccountScopedUiState = useCallback(() => {
+    timelineReqIdRef.current++
+    foldersReqIdRef.current++
+    worksReqIdRef.current++
+    analyticsReqIdRef.current++
+    publishedAnalyticsReqIdRef.current++
+    wasSyncRunningRef.current = false
+    setSelectedYear(null)
+    setSelectedMonth(null)
+    setSelectedFolderId(null)
+    setAuthorFilter(null)
+    setCategoryFilter(null)
+    setMediaType('all')
+    setSearch('')
+    setDebouncedSearch('')
+    setSelectionMode(false)
+    clearSelection()
+    setActivePlayerIndex(null)
+    setDirectPlayerItem(null)
+    setAttention(null)
+    setAuthNotice(null)
+    setBatchState(null)
+    setTimeline(EMPTY_TIMELINE)
+    setCollectionFolders([])
+    setItems([])
+    setTotalMatching(0)
+    setAnalytics(null)
+    setPublishedAnalytics(null)
+  }, [clearSelection])
+
+  const handleSelectAccount = useCallback(
+    async (accountId: string) => {
+      if (accountId === activeAccountIdRef.current) return
+      await window.dfc.selectAccount(accountId)
+      resetAccountScopedUiState()
+    },
+    [resetAccountScopedUiState]
+  )
+
+  const handleAddAndLoginAccount = useCallback(async () => {
+    await window.dfc.createAccount({ openLogin: true, reuseEmpty: true })
+    resetAccountScopedUiState()
+  }, [resetAccountScopedUiState])
+
+  const handleStopActiveTasks = useCallback(async () => {
+    if (snapshot?.syncState?.status === 'running') {
+      await window.dfc.stopSync(snapshot.syncState.accountId, 'likes')
+    }
+    if (snapshot?.collectionSyncState?.status === 'running') {
+      await window.dfc.stopSync(snapshot.collectionSyncState.accountId, 'collections')
+    }
+    if (snapshot?.postSyncState?.status === 'running') {
+      await window.dfc.stopSync(snapshot.postSyncState.accountId, 'posts')
+    }
+    if (batchState?.status === 'running') {
+      await window.dfc.cancelBatchRemove()
+    }
+  }, [snapshot?.syncState, snapshot?.collectionSyncState, snapshot?.postSyncState, batchState?.status])
+
   const switchView = useCallback(
     (next: AppView) => {
       setActiveView(next)
       setSelectionMode(false)
       clearSelection()
       setActivePlayerIndex(null)
+      setDirectPlayerItem(null)
+      if (next === 'posts') {
+        setSort((prev) => (prev === 'liked_desc' || prev === 'liked_asc' ? 'published_desc' : prev))
+      } else if (next === 'likes' || next === 'collections') {
+        setSort((prev) =>
+          ['digg_desc', 'comment_desc', 'collect_desc', 'share_desc', 'play_desc', 'engagement_desc'].includes(
+            prev
+          )
+            ? 'liked_desc'
+            : prev
+        )
+      }
       if (next !== 'stats') {
         setSelectedYear(null)
         setSelectedMonth(null)
         setAuthorFilter(null)
         setCategoryFilter(null)
-        if (next === 'likes') setSelectedFolderId(null)
+        if (next !== 'collections') setSelectedFolderId(null)
       }
     },
     [clearSelection]
@@ -221,6 +351,7 @@ export function App() {
     let mounted = true
     void window.dfc.getSnapshot().then((snap) => {
       if (!mounted) return
+      activeAccountIdRef.current = snap.activeAccountId
       setSnapshot(snap)
       setBatchState(snap.batchState)
       setDimension(snap.preferences.defaultDimension)
@@ -232,21 +363,25 @@ export function App() {
     })
 
     const unsubSnap = window.dfc.onSnapshot((snap) => {
+      activeAccountIdRef.current = snap.activeAccountId
       setSnapshot(snap)
+      setBatchState(snap.batchState)
       if (
         snap.syncState?.status !== 'running' &&
-        snap.collectionSyncState?.status !== 'running'
+        snap.collectionSyncState?.status !== 'running' &&
+        snap.postSyncState?.status !== 'running'
       ) {
         setSyncRefreshTick((t) => t + 1)
       }
     })
 
     const unsubSync = window.dfc.onSyncProgress((syncState) => {
+      if (syncState.accountId !== activeAccountIdRef.current) return
       setSnapshot((prev) => {
-        if (!prev) return prev
-        return syncState.scope === 'collections'
-          ? { ...prev, collectionSyncState: syncState }
-          : { ...prev, syncState }
+        if (!prev || prev.activeAccountId !== syncState.accountId) return prev
+        if (syncState.scope === 'collections') return { ...prev, collectionSyncState: syncState }
+        if (syncState.scope === 'posts') return { ...prev, postSyncState: syncState }
+        return { ...prev, syncState }
       })
       if (syncState.attentionRequired) {
         setAttention(syncState.attentionRequired)
@@ -270,6 +405,7 @@ export function App() {
     })
 
     const unsubBatch = window.dfc.onBatchProgress((state) => {
+      if (state.accountId !== activeAccountIdRef.current) return
       setBatchState(state)
       if (state.succeededIds.length > 0) {
         const removed = new Set(state.succeededIds)
@@ -295,7 +431,13 @@ export function App() {
     })
 
     const unsubAttention = window.dfc.onAttention((ev) => {
+      if (ev.accountId !== activeAccountIdRef.current) return
       setAttention(ev.kind)
+    })
+
+    const unsubAuthError = window.dfc.onAuthError((ev) => {
+      if (ev.accountId !== activeAccountIdRef.current) return
+      setAuthNotice(ev.message)
     })
 
     return () => {
@@ -304,13 +446,18 @@ export function App() {
       unsubSync()
       unsubBatch()
       unsubAttention()
+      unsubAuthError()
     }
   }, [])
 
   // Handle menu commands
   useEffect(() => {
     return window.dfc.onMenuCommand((cmd) => {
-      if (cmd === 'view:focusSearch') {
+      if (cmd === 'account:switch') {
+        setAccountSwitcherOpen(true)
+      } else if (cmd === 'account:add') {
+        void handleAddAndLoginAccount().catch((err) => setAuthNotice(extractIpcErrorMessage(err)))
+      } else if (cmd === 'view:focusSearch') {
         if (activeView === 'stats') switchView('likes')
         setTimeout(() => {
           searchInputRef.current?.focus()
@@ -325,6 +472,8 @@ export function App() {
         switchView('likes')
       } else if (cmd === 'nav:collections') {
         switchView('collections')
+      } else if (cmd === 'nav:posts') {
+        switchView('posts')
       } else if (cmd === 'nav:stats') {
         switchView('stats')
       } else if (cmd === 'sync:head' && activeAccount) {
@@ -337,6 +486,12 @@ export function App() {
       } else if (cmd === 'sync:collectionsHistory' && activeAccount) {
         switchView('collections')
         void window.dfc.startSync(activeAccount.id, 'history', 'collections')
+      } else if (cmd === 'sync:postsHead' && activeAccount) {
+        switchView('posts')
+        void window.dfc.startSync(activeAccount.id, 'head', 'posts')
+      } else if (cmd === 'sync:postsHistory' && activeAccount) {
+        switchView('posts')
+        void window.dfc.startSync(activeAccount.id, 'history', 'posts')
       } else if (cmd === 'export:works' && currentQuery) {
         void window.dfc.exportWorks(currentQuery, 'json')
       } else if (cmd === 'app:checkUpdates') {
@@ -344,7 +499,7 @@ export function App() {
         void window.dfc.checkForUpdates().then(setUpdateInfo)
       }
     })
-  }, [snapshot, activeAccount, currentQuery, activeView, switchView, isDark])
+  }, [snapshot, activeAccount, currentQuery, activeView, switchView, isDark, handleAddAndLoginAccount])
 
   // Refresh folders whenever account or sync tick changes
   useEffect(() => {
@@ -366,7 +521,7 @@ export function App() {
     if (activeView === 'stats') return
     void refreshTimeline(
       activeAccount.id,
-      dimension,
+      activeScope === 'posts' ? 'published' : dimension,
       activeScope,
       activeScope === 'collections' ? selectedFolderId : null
     )
@@ -390,11 +545,24 @@ export function App() {
   useEffect(() => {
     if (!activeAccount) {
       setAnalytics(null)
+      setPublishedAnalytics(null)
       return
     }
     if (activeView !== 'stats') return
-    void refreshAnalytics(activeAccount.id, dimension)
-  }, [activeAccount?.id, activeView, dimension, syncRefreshTick, refreshAnalytics])
+    if (statsTab === 'published') {
+      void refreshPublishedAnalytics(activeAccount.id)
+    } else {
+      void refreshAnalytics(activeAccount.id, dimension)
+    }
+  }, [
+    activeAccount?.id,
+    activeView,
+    statsTab,
+    dimension,
+    syncRefreshTick,
+    refreshAnalytics,
+    refreshPublishedAnalytics
+  ])
 
   const selectedFolder = useMemo(
     () => collectionFolders.find((f) => f.folderId === selectedFolderId) ?? null,
@@ -402,8 +570,10 @@ export function App() {
   )
 
   const heading = useMemo(() => {
-    const scopeLabel = activeScope === 'collections' ? '收藏' : '点赞'
-    const dimLabel = dimension === 'liked' ? scopeLabel : '发布'
+    const scopeLabel =
+      activeScope === 'collections' ? '收藏' : activeScope === 'posts' ? '发布' : '点赞'
+    const dimLabel =
+      activeScope === 'posts' || dimension === 'published' ? '发布' : scopeLabel
     const folderPrefix =
       activeScope === 'collections' && selectedFolder ? `${selectedFolder.name} · ` : ''
 
@@ -489,6 +659,47 @@ export function App() {
     }
   }
 
+  const handleRefreshAllPosts = useCallback(async () => {
+    if (!activeAccount) return
+    await window.dfc.resetHistoryCursor(activeAccount.id, 'posts')
+    await window.dfc.startSync(activeAccount.id, 'history', 'posts')
+  }, [activeAccount])
+
+  const handlePlayPublishedPost = useCallback(
+    (awemeId: string) => {
+      const post = publishedAnalytics?.posts.find((p) => p.awemeId === awemeId)
+      if (!post) return
+      setDirectPlayerItem({
+        awemeId: post.awemeId,
+        title: post.title,
+        authorName: activeAccount?.nickname ?? '我',
+        authorAvatarUrl: activeAccount?.avatarUrl ?? null,
+        publishedAt: post.publishedAt,
+        durationMs: post.durationMs,
+        mediaType: post.mediaType,
+        isLive: post.isLive,
+        coverUrl: post.coverUrl,
+        localCoverUrl: post.localCoverUrl,
+        status: 'ok',
+        approxLikedAt: post.publishedAt,
+        likedAtSource: 'published_fallback',
+        generation: 0,
+        position: 0,
+        category: post.category,
+        diggCount: post.diggCount,
+        commentCount: post.commentCount,
+        collectCount: post.collectCount,
+        shareCount: post.shareCount,
+        playCount: post.playCount,
+        downloadCount: 0,
+        metricsUpdatedAt: publishedAnalytics?.totals.lastMetricsUpdatedAt ?? null,
+        isTop: post.isTop,
+        privateStatus: post.privateStatus
+      })
+    },
+    [publishedAnalytics, activeAccount]
+  )
+
   const activePlayerItem =
     activePlayerIndex !== null && activePlayerIndex >= 0 && activePlayerIndex < items.length
       ? items[activePlayerIndex]
@@ -511,6 +722,7 @@ export function App() {
         activeView={activeView}
         likesTotalCount={snapshot?.syncState?.totalItems ?? 0}
         collectionsTotalCount={snapshot?.collectionSyncState?.totalItems ?? 0}
+        postsTotalCount={snapshot?.postSyncState?.totalItems ?? 0}
         collectionFolders={collectionFolders}
         selectedFolderId={selectedFolderId}
         dimension={dimension}
@@ -519,23 +731,15 @@ export function App() {
         selectedMonth={selectedMonth}
         isDark={isDark}
         updateInfo={updateInfo}
+        busy={anySyncRunning || batchRunning}
         onSelectAccount={(id) => {
-          setSelectedYear(null)
-          setSelectedMonth(null)
-          setSelectedFolderId(null)
-          setAuthorFilter(null)
-          setCategoryFilter(null)
-          setSelectionMode(false)
-          clearSelection()
-          void window.dfc.selectAccount(id)
+          void handleSelectAccount(id).catch((err) => setAuthNotice(extractIpcErrorMessage(err)))
         }}
-        onCreateAccount={() => {
-          setSelectedYear(null)
-          setSelectedMonth(null)
-          setSelectedFolderId(null)
-          setAuthorFilter(null)
-          setCategoryFilter(null)
-          void window.dfc.createAccount()
+        onOpenAccountSwitcher={() => setAccountSwitcherOpen(true)}
+        onAddAndLoginAccount={() => {
+          void handleAddAndLoginAccount().catch((err) =>
+            setAuthNotice(extractIpcErrorMessage(err))
+          )
         }}
         onOpenLogin={() => void window.dfc.openLogin(activeAccount?.id)}
         onChangeView={switchView}
@@ -562,40 +766,78 @@ export function App() {
       />
 
       <main className="flex-1 flex flex-col min-w-0 bg-white dark:bg-zinc-950 relative">
+        {authNotice && (
+          <div className="shrink-0 px-4 py-2 border-b border-amber-500/25 bg-amber-500/12 text-amber-800 dark:text-amber-200 text-xs flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+              <span className="truncate" title={authNotice}>
+                {authNotice}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {authNotice.includes('切换账号') && (
+                <button
+                  type="button"
+                  onClick={() => setAccountSwitcherOpen(true)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-500 text-white font-medium hover:bg-amber-600 transition"
+                >
+                  <ArrowLeftRight className="w-3 h-3" />
+                  <span>切换账号</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setAuthNotice(null)}
+                aria-label="关闭提示"
+                className="p-1 rounded hover:bg-amber-500/15 transition"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
         {activeView === 'stats' ? (
           <StatsView
+            activeTab={statsTab}
+            onChangeTab={setStatsTab}
             analytics={analytics}
+            publishedAnalytics={publishedAnalytics}
             loading={analyticsLoading}
+            publishedLoading={publishedAnalyticsLoading}
             dimension={dimension}
             hasAccount={Boolean(activeAccount)}
             onChangeDimension={setDimension}
             onRefresh={() => activeAccount && void refreshAnalytics(activeAccount.id, dimension)}
+            onRefreshPublished={() =>
+              activeAccount && void refreshPublishedAnalytics(activeAccount.id)
+            }
             onDrillDownAuthor={(author, scope) => {
-              setActiveView(scope)
-              setSelectedFolderId(null)
-              setSelectedYear(null)
-              setSelectedMonth(null)
-              setCategoryFilter(null)
-              setSearch('')
+              switchView(scope)
               setAuthorFilter(author)
             }}
             onDrillDownYear={(yr, scope) => {
-              setActiveView(scope)
-              setSelectedFolderId(null)
-              setAuthorFilter(null)
-              setCategoryFilter(null)
-              setSearch('')
+              switchView(scope)
               setSelectedYear(yr)
-              setSelectedMonth(null)
             }}
             onDrillDownCategory={(cat, scope) => {
-              setActiveView(scope)
-              setSelectedFolderId(null)
-              setSelectedYear(null)
-              setSelectedMonth(null)
-              setAuthorFilter(null)
-              setSearch('')
+              switchView(scope)
               setCategoryFilter(cat)
+            }}
+            onPlayPublishedPost={handlePlayPublishedPost}
+            onDrillDownPublishedPeriod={(yr, mo) => {
+              switchView('posts')
+              setSelectedYear(yr)
+              setSelectedMonth(mo)
+            }}
+            onDrillDownPublishedCategory={(cat) => {
+              switchView('posts')
+              setCategoryFilter(cat)
+            }}
+            onStartSyncPosts={() => {
+              switchView('posts')
+              if (activeAccount) {
+                void window.dfc.startSync(activeAccount.id, 'history', 'posts')
+              }
             }}
             onGoToSync={(scope) => switchView(scope)}
           />
@@ -640,6 +882,11 @@ export function App() {
                 activeAccount && void window.dfc.startSync(activeAccount.id, 'history', activeScope)
               }
               onPauseSync={() => void window.dfc.pauseSync(activeAccount?.id, activeScope)}
+              onOpenPublishedStats={() => {
+                setStatsTab('published')
+                switchView('stats')
+              }}
+              onRefreshAllPosts={() => void handleRefreshAllPosts()}
             />
 
             <SyncBanner
@@ -673,8 +920,9 @@ export function App() {
 
             {items.length > 0 ? (
               <VideoGrid
+                scope={activeScope}
                 items={items}
-                dimension={dimension}
+                dimension={activeScope === 'posts' ? 'published' : dimension}
                 hasMore={items.length < totalMatching}
                 loadingMore={loadingMore}
                 selectionMode={selectionMode}
@@ -690,9 +938,11 @@ export function App() {
             ) : (
               <EmptyState
                 activeAccount={activeAccount}
+                accountsCount={snapshot?.accounts.length ?? 0}
                 scope={activeScope}
                 hasFilter={hasAnyFilter}
                 onOpenLogin={() => void window.dfc.openLogin(activeAccount?.id)}
+                onOpenAccountSwitcher={() => setAccountSwitcherOpen(true)}
                 onStartHistorySync={() =>
                   activeAccount &&
                   void window.dfc.startSync(activeAccount.id, 'history', activeScope)
@@ -737,25 +987,50 @@ export function App() {
         />
       )}
 
+      {directPlayerItem && activeAccount && (
+        <PlayerModal
+          accountId={activeAccount.id}
+          scope="posts"
+          item={directPlayerItem}
+          hasPrev={false}
+          hasNext={false}
+          playbackRate={snapshot?.preferences.playbackRate ?? 1}
+          batchBusy={batchRunning || anySyncRunning}
+          onClose={() => setDirectPlayerItem(null)}
+          onPrev={() => {}}
+          onNext={() => {}}
+          onPlaybackRateChange={(rate) => void window.dfc.updatePreferences({ playbackRate: rate })}
+          onOpenInBrowser={(awemeId) => void window.dfc.openInBrowser(awemeId)}
+          onRemoveSingle={() => {}}
+        />
+      )}
+
       {settingsOpen && snapshot && (
         <SettingsModal
           appVersion={snapshot.appVersion}
           preferences={snapshot.preferences}
           activeAccount={activeAccount}
           updateInfo={updateInfo}
+          busy={anySyncRunning || batchRunning}
           onClose={() => setSettingsOpen(false)}
+          onOpenAccountSwitcher={() => setAccountSwitcherOpen(true)}
           onUpdatePreferences={(patch) => void window.dfc.updatePreferences(patch)}
           onOpenLogin={() => void window.dfc.openLogin(activeAccount?.id)}
-          onVerifyAccount={() => activeAccount && void window.dfc.verifyAccount(activeAccount.id)}
-          onLogoutAccount={() => activeAccount && void window.dfc.logoutAccount(activeAccount.id)}
-          onDeleteAccount={() => {
+          onVerifyAccount={async () => {
+            if (activeAccount) await window.dfc.verifyAccount(activeAccount.id)
+          }}
+          onLogoutAccount={async () => {
+            if (activeAccount) await window.dfc.logoutAccount(activeAccount.id)
+          }}
+          onDeleteAccount={async () => {
             if (!activeAccount) return
-            void window.dfc.deleteAccount(activeAccount.id)
+            await window.dfc.deleteAccount(activeAccount.id)
+            resetAccountScopedUiState()
             setSettingsOpen(false)
           }}
-          onResetHistoryCursor={(scope) =>
-            activeAccount && void window.dfc.resetHistoryCursor(activeAccount.id, scope)
-          }
+          onResetHistoryCursor={async (scope) => {
+            if (activeAccount) await window.dfc.resetHistoryCursor(activeAccount.id, scope)
+          }}
           onExportWorks={async (format: ExportFormat) => {
             if (currentQuery) await window.dfc.exportWorks(currentQuery, format)
           }}
@@ -768,6 +1043,35 @@ export function App() {
             setUpdateInfo(info)
           }}
           onOpenExternal={(url) => void window.dfc.openExternal(url)}
+        />
+      )}
+
+      {accountSwitcherOpen && snapshot && (
+        <AccountSwitcherModal
+          accounts={snapshot.accounts}
+          activeAccountId={snapshot.activeAccountId}
+          busy={anySyncRunning || batchRunning}
+          initialError={authNotice}
+          onClose={() => setAccountSwitcherOpen(false)}
+          onSelectAccount={handleSelectAccount}
+          onAddAndLoginAccount={handleAddAndLoginAccount}
+          onOpenLogin={async (accountId) => {
+            if (accountId !== activeAccountIdRef.current) {
+              await handleSelectAccount(accountId)
+            }
+            await window.dfc.openLogin(accountId)
+          }}
+          onLogoutAccount={async (accountId) => {
+            await window.dfc.logoutAccount(accountId)
+          }}
+          onDeleteAccount={async (accountId) => {
+            const isDeletingActive = accountId === activeAccountIdRef.current
+            await window.dfc.deleteAccount(accountId)
+            if (isDeletingActive) {
+              resetAccountScopedUiState()
+            }
+          }}
+          onStopActiveTasks={handleStopActiveTasks}
         />
       )}
     </div>

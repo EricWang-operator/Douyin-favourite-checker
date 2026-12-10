@@ -4,6 +4,7 @@ import type {
   CollectionFolder,
   LibraryScope,
   Preferences,
+  PublishedAnalyticsSummary,
   SyncMode,
   SyncState,
   TimeDimension,
@@ -28,6 +29,13 @@ export interface StorageMethods {
     accountId: string,
     identity: { secUid: string; nickname: string; avatarUrl: string | null }
   ) => Account
+  bindAccountIdentity: (
+    accountId: string,
+    identity: { secUid: string; nickname: string; avatarUrl: string | null }
+  ) => { account: Account; mergedFromAccountId: string | null }
+  markAccountLoggedOut: (accountId: string) => Account | null
+  getActiveAccountId: () => string | null
+  setActiveAccountId: (accountId: string | null) => void
   deleteAccount: (accountId: string) => string[]
   getSyncState: (accountId: string, scope?: LibraryScope) => SyncState
   updateSyncState: (
@@ -59,6 +67,7 @@ export interface StorageMethods {
   getRandomWork: (query: WorksQuery) => WorkListItem | null
   exportWorks: (query: WorksQuery) => WorkListItem[]
   getAnalytics: (accountId: string, dimension?: TimeDimension) => AnalyticsSummary
+  getPublishedAnalytics: (accountId: string) => PublishedAnalyticsSummary
   getPreferences: () => Preferences
   updatePreferences: (patch: Partial<Preferences>) => Preferences
   getStats: () => StorageStats

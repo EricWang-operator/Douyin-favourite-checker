@@ -371,4 +371,133 @@ describe('SyncService', () => {
 
     store.close()
   })
+
+  it('syncs published posts in history and head mode and refreshes engagement metrics', async () => {
+    const store = new Store(':memory:')
+    store.createAccount('acc-1')
+    store.updateAccountIdentity('acc-1', {
+      secUid: 'MS4wLjABAAAA_POSTS_TEST',
+      nickname: '创作者',
+      avatarUrl: null
+    })
+
+    let postsCalls = 0
+    const service = new SyncService({
+      db: makeFakeDb(store) as any,
+      engine: {
+        request: async (_acc, op) => {
+          if (op === 'self') {
+            return {
+              status_code: 0,
+              user: {
+                sec_uid: 'MS4wLjABAAAA_POSTS_TEST',
+                nickname: '创作者',
+                follower_count: 8888,
+                following_count: 66,
+                total_favorited: 12000,
+                aweme_count: 1
+              }
+            }
+          }
+          if (op === 'posts') {
+            postsCalls++
+            return {
+              status_code: 0,
+              has_more: 0,
+              max_cursor: '0',
+              aweme_list: [
+                {
+                  aweme_id: '8101',
+                  desc: '我发布的视频 #Vlog',
+                  create_time: 1716000000,
+                  is_top: 1,
+                  status: { private_status: 0 },
+                  author: { nickname: '创作者' },
+                  video: { duration: 25000 },
+                  statistics: {
+                    digg_count: 300,
+                    comment_count: 20,
+                    collect_count: 40,
+                    share_count: 10,
+                    play_count: 5000,
+                    download_count: 2
+                  }
+                }
+              ]
+            }
+          }
+          return {}
+        },
+        cancel: () => {},
+        release: () => {},
+        getStatus: () => 'ready'
+      },
+      onStateChanged: () => {},
+      timing: FAST_TIMING
+    })
+
+    await service.start('acc-1', 'history', 'posts')
+    while (service.isRunning()) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
+
+    const postState = store.getSyncState('acc-1', 'posts')
+    expect(postState.status).toBe('completed')
+    expect(postState.historyDone).toBe(true)
+    expect(postState.totalItems).toBe(1)
+    expect(postsCalls).toBe(2) // 1 page + 1 double end-of-list confirmation
+    expect(store.getAccount('acc-1')?.followerCount).toBe(8888)
+    expect(store.getPublishedAnalytics('acc-1').totals.totalDiggs).toBe(300)
+
+    // Head sync refreshes updated engagement metrics on existing post
+    const headService = new SyncService({
+      db: makeFakeDb(store) as any,
+      engine: {
+        request: async (_acc, op) => {
+          if (op === 'self') {
+            return {
+              status_code: 0,
+              user: { sec_uid: 'MS4wLjABAAAA_POSTS_TEST', nickname: '创作者', follower_count: 9000 }
+            }
+          }
+          return {
+            status_code: 0,
+            has_more: 0,
+            max_cursor: '0',
+            aweme_list: [
+              {
+                aweme_id: '8101',
+                desc: '我发布的视频 #Vlog',
+                create_time: 1716000000,
+                author: { nickname: '创作者' },
+                video: { duration: 25000 },
+                statistics: {
+                  digg_count: 520,
+                  comment_count: 35,
+                  collect_count: 75,
+                  share_count: 18,
+                  play_count: 8000,
+                  download_count: 4
+                }
+              }
+            ]
+          }
+        },
+        cancel: () => {},
+        release: () => {},
+        getStatus: () => 'ready'
+      },
+      onStateChanged: () => {},
+      timing: FAST_TIMING
+    })
+
+    await headService.start('acc-1', 'head', 'posts')
+    while (headService.isRunning()) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    expect(store.getAccount('acc-1')?.followerCount).toBe(9000)
+    expect(store.getPublishedAnalytics('acc-1').totals.totalDiggs).toBe(520)
+
+    store.close()
+  })
 })

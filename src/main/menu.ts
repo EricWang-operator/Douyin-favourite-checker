@@ -41,6 +41,16 @@ export function buildAppMenu(params: {
       label: '文件',
       submenu: [
         {
+          label: '切换账号…',
+          accelerator: 'CmdOrCtrl+Shift+A',
+          click: () => params.sendCommand('account:switch')
+        },
+        {
+          label: '添加并登录新账号',
+          click: () => params.sendCommand('account:add')
+        },
+        { type: 'separator' },
+        {
           label: '更新最新点赞',
           accelerator: 'CmdOrCtrl+R',
           click: () => params.sendCommand('sync:head')
@@ -58,6 +68,15 @@ export function buildAppMenu(params: {
         {
           label: '同步全部收藏夹',
           click: () => params.sendCommand('sync:collectionsHistory')
+        },
+        { type: 'separator' },
+        {
+          label: '更新最新发布',
+          click: () => params.sendCommand('sync:postsHead')
+        },
+        {
+          label: '同步全部发布作品',
+          click: () => params.sendCommand('sync:postsHistory')
         },
         { type: 'separator' },
         {
@@ -95,8 +114,13 @@ export function buildAppMenu(params: {
           click: () => params.sendCommand('nav:collections')
         },
         {
-          label: '数据统计',
+          label: '我的发布',
           accelerator: 'CmdOrCtrl+3',
+          click: () => params.sendCommand('nav:posts')
+        },
+        {
+          label: '数据统计',
+          accelerator: 'CmdOrCtrl+4',
           click: () => params.sendCommand('nav:stats')
         },
         { type: 'separator' },

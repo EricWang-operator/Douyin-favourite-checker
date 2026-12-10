@@ -17,6 +17,7 @@ export const IPC = {
   LIBRARY_QUERY: 'library:query',
   LIBRARY_RANDOM: 'library:random',
   ANALYTICS_SUMMARY: 'analytics:summary',
+  ANALYTICS_PUBLISHED: 'analytics:published',
   MEDIA_RESOLVE: 'media:resolve',
   MEDIA_OPEN_IN_BROWSER: 'media:openInBrowser',
   EXPORT_WORKS: 'export:works',
@@ -29,5 +30,6 @@ export const IPC = {
   EVENT_SYNC_PROGRESS: 'event:syncProgress',
   EVENT_BATCH_PROGRESS: 'event:batchProgress',
   EVENT_ATTENTION: 'event:attention',
+  EVENT_AUTH_ERROR: 'event:authError',
   EVENT_MENU_COMMAND: 'event:menuCommand'
 } as const

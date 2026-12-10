@@ -1,5 +1,6 @@
 import type { RefObject } from 'react'
 import {
+  BarChart3,
   CheckSquare,
   History,
   Pause,
@@ -47,13 +48,16 @@ interface ToolbarProps {
   onStartHeadSync: () => void
   onStartHistorySync: () => void
   onPauseSync: () => void
+  onOpenPublishedStats?: () => void
+  onRefreshAllPosts?: () => void
 }
 
 export function Toolbar(props: ToolbarProps) {
   const isRunning = props.syncState?.status === 'running'
   const historyDone = props.syncState?.historyDone ?? false
   const isCollections = props.scope === 'collections'
-  const scopeLabel = isCollections ? '收藏' : '点赞'
+  const isPosts = props.scope === 'posts'
+  const scopeLabel = isCollections ? '收藏' : isPosts ? '发布' : '点赞'
   const syncDisabled = !props.hasAccount || props.batchRunning || (props.anySyncRunning && !isRunning)
 
   return (
@@ -80,20 +84,35 @@ export function Toolbar(props: ToolbarProps) {
             <option value="safe">保守防风控</option>
           </select>
 
-          <button
-            type="button"
-            disabled={!props.hasAccount || props.totalMatching === 0 || props.anySyncRunning || props.batchRunning}
-            onClick={props.onToggleSelectionMode}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium disabled:opacity-40 disabled:cursor-not-allowed transition ${
-              props.selectionMode
-                ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400 ring-1 ring-rose-500/40'
-                : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-200/80 dark:hover:bg-zinc-700'
-            }`}
-            title={`多选作品进行批量取消${isCollections ? '收藏' : '喜欢'}`}
-          >
-            <CheckSquare className="w-3.5 h-3.5" />
-            <span>{props.selectionMode ? '退出多选' : '批量管理'}</span>
-          </button>
+          {isPosts ? (
+            props.onOpenPublishedStats && (
+              <button
+                type="button"
+                disabled={!props.hasAccount}
+                onClick={props.onOpenPublishedStats}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-violet-500/12 text-violet-700 dark:text-violet-300 hover:bg-violet-500/20 disabled:opacity-40 disabled:cursor-not-allowed transition"
+                title="查看我发布视频的完整图表看板"
+              >
+                <BarChart3 className="w-3.5 h-3.5" />
+                <span>作品数据看板</span>
+              </button>
+            )
+          ) : (
+            <button
+              type="button"
+              disabled={!props.hasAccount || props.totalMatching === 0 || props.anySyncRunning || props.batchRunning}
+              onClick={props.onToggleSelectionMode}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium disabled:opacity-40 disabled:cursor-not-allowed transition ${
+                props.selectionMode
+                  ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400 ring-1 ring-rose-500/40'
+                  : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-200/80 dark:hover:bg-zinc-700'
+              }`}
+              title={`多选作品进行批量取消${isCollections ? '收藏' : '喜欢'}`}
+            >
+              <CheckSquare className="w-3.5 h-3.5" />
+              <span>{props.selectionMode ? '退出多选' : '批量管理'}</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -129,28 +148,42 @@ export function Toolbar(props: ToolbarProps) {
               </button>
               <button
                 type="button"
-                disabled={syncDisabled || historyDone}
-                onClick={props.onStartHistorySync}
+                disabled={syncDisabled || (!isPosts && historyDone)}
+                onClick={() => {
+                  if (isPosts && historyDone && props.onRefreshAllPosts) {
+                    props.onRefreshAllPosts()
+                  } else {
+                    props.onStartHistorySync()
+                  }
+                }}
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-white disabled:opacity-40 disabled:cursor-not-allowed shadow-xs transition ${
                   isCollections
                     ? 'bg-amber-500 hover:bg-amber-600'
-                    : 'bg-rose-500 hover:bg-rose-600'
+                    : isPosts
+                      ? 'bg-violet-500 hover:bg-violet-600'
+                      : 'bg-rose-500 hover:bg-rose-600'
                 }`}
                 title={
-                  historyDone
-                    ? `全部历史${scopeLabel}已采集完成`
-                    : `从上次断点继续采集历史${scopeLabel}`
+                  isPosts && historyDone
+                    ? '重新扫描全部发布作品并刷新最新点赞、评论、收藏、分享数据'
+                    : historyDone
+                      ? `全部历史${scopeLabel}已采集完成`
+                      : `从上次断点继续采集${scopeLabel}作品`
                 }
               >
                 <History className="w-3.5 h-3.5" />
                 <span>
-                  {historyDone
-                    ? `${scopeLabel}已同步完`
-                    : props.syncState && props.syncState.tailCursor !== '0'
-                      ? `继续采集${scopeLabel}`
-                      : isCollections
-                        ? '采集收藏夹'
-                        : '采集历史点赞'}
+                  {isPosts && historyDone
+                    ? '刷新全部数据'
+                    : historyDone
+                      ? `${scopeLabel}已同步完`
+                      : props.syncState && props.syncState.tailCursor !== '0'
+                        ? `继续采集${scopeLabel}`
+                        : isCollections
+                          ? '采集收藏夹'
+                          : isPosts
+                            ? '同步全部发布'
+                            : '采集历史点赞'}
                 </span>
               </button>
             </>
@@ -243,10 +276,25 @@ export function Toolbar(props: ToolbarProps) {
             onChange={(e) => props.onSortChange(e.target.value as SortOrder)}
             className="px-2.5 py-1.5 rounded-lg text-xs bg-zinc-100 dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200 focus:outline-none focus:ring-2 focus:ring-rose-500/40"
           >
-            <option value="liked_desc">{scopeLabel}顺序：最新优先</option>
-            <option value="liked_asc">{scopeLabel}顺序：最早优先</option>
-            <option value="published_desc">发布时间：最新优先</option>
-            <option value="published_asc">发布时间：最早优先</option>
+            {isPosts ? (
+              <>
+                <option value="published_desc">发布时间：最新优先</option>
+                <option value="published_asc">发布时间：最早优先</option>
+                <option value="engagement_desc">综合互动：高 → 低</option>
+                <option value="digg_desc">获赞数：高 → 低</option>
+                <option value="comment_desc">评论数：高 → 低</option>
+                <option value="collect_desc">收藏数：高 → 低</option>
+                <option value="share_desc">分享数：高 → 低</option>
+                <option value="play_desc">播放量：高 → 低</option>
+              </>
+            ) : (
+              <>
+                <option value="liked_desc">{scopeLabel}顺序：最新优先</option>
+                <option value="liked_asc">{scopeLabel}顺序：最早优先</option>
+                <option value="published_desc">发布时间：最新优先</option>
+                <option value="published_asc">发布时间：最早优先</option>
+              </>
+            )}
           </select>
         </div>
       </div>

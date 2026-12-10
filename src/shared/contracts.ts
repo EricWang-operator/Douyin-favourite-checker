@@ -1,12 +1,22 @@
 import type { ErrorCode } from './errors'
 
 export type TimeDimension = 'liked' | 'published'
-export type LibraryScope = 'likes' | 'collections'
-export type AppView = 'likes' | 'collections' | 'stats'
+export type LibraryScope = 'likes' | 'collections' | 'posts'
+export type AppView = 'likes' | 'collections' | 'posts' | 'stats'
 export type MediaType = 'video' | 'gallery'
 export type WorkStatus = 'ok' | 'unavailable'
 export type LikedAtSource = 'cursor_ms' | 'published_fallback'
-export type SortOrder = 'liked_desc' | 'liked_asc' | 'published_desc' | 'published_asc'
+export type SortOrder =
+  | 'liked_desc'
+  | 'liked_asc'
+  | 'published_desc'
+  | 'published_asc'
+  | 'digg_desc'
+  | 'comment_desc'
+  | 'collect_desc'
+  | 'share_desc'
+  | 'play_desc'
+  | 'engagement_desc'
 export type ThemePreference = 'system' | 'light' | 'dark'
 export type SyncSpeed = 'fast' | 'balanced' | 'safe'
 export type EngineStatus = 'stopped' | 'starting' | 'ready' | 'visible' | 'failed'
@@ -26,6 +36,27 @@ export interface Account {
   createdAt: number
   updatedAt: number
   lastVerifiedAt: number | null
+  likesCount: number
+  collectionsCount: number
+  postsCount: number
+  followerCount?: number | null
+  followingCount?: number | null
+  totalFavorited?: number | null
+  awemeCount?: number | null
+}
+
+export interface AccountCreateOptions {
+  openLogin?: boolean
+  reuseEmpty?: boolean
+}
+
+export interface WorkMetrics {
+  diggCount: number
+  commentCount: number
+  collectCount: number
+  shareCount: number
+  playCount: number
+  downloadCount: number
 }
 
 export interface WorkRecord {
@@ -44,6 +75,9 @@ export interface WorkRecord {
   categoryL1?: string
   categoryL2?: string
   hashtags?: string[]
+  metrics?: WorkMetrics
+  isTop?: boolean
+  privateStatus?: number
 }
 
 export interface WorkListItem {
@@ -64,6 +98,15 @@ export interface WorkListItem {
   position: number
   category?: string
   categorySource?: 'video_tag' | 'inferred' | 'uncategorized'
+  diggCount: number
+  commentCount: number
+  collectCount: number
+  shareCount: number
+  playCount: number
+  downloadCount: number
+  metricsUpdatedAt: number | null
+  isTop?: boolean
+  privateStatus?: number
 }
 
 export interface CollectionFolder {
@@ -220,6 +263,139 @@ export interface AnalyticsSummary {
   durationBreakdown: DurationBucketItem[]
 }
 
+export interface PublishedPeriodPoint {
+  key: string
+  label: string
+  year: number
+  month?: number
+  postsCount: number
+  diggCount: number
+  commentCount: number
+  collectCount: number
+  shareCount: number
+  playCount: number
+  engagementCount: number
+  avgEngagement: number
+  avgDiggs: number
+}
+
+export interface PublishedPostPoint {
+  awemeId: string
+  title: string
+  publishedAt: number
+  durationMs: number
+  mediaType: MediaType
+  isLive: boolean
+  isTop: boolean
+  privateStatus: number
+  coverUrl: string | null
+  localCoverUrl: string | null
+  category: string
+  diggCount: number
+  commentCount: number
+  collectCount: number
+  shareCount: number
+  playCount: number
+  engagementCount: number
+}
+
+export interface PublishedEngagementMixItem {
+  key: 'digg' | 'collect' | 'comment' | 'share'
+  label: string
+  count: number
+  percentage: number
+}
+
+export interface PublishedDiggTierItem {
+  key: string
+  label: string
+  min: number
+  max: number | null
+  count: number
+  percentage: number
+}
+
+export interface PublishedDurationPerfItem {
+  key: 'short' | 'medium' | 'long' | 'extra_long' | 'gallery'
+  label: string
+  count: number
+  percentage: number
+  avgDiggs: number
+  avgComments: number
+  avgCollects: number
+  avgShares: number
+  avgEngagement: number
+  totalEngagement: number
+}
+
+export interface PublishedCategoryPerfItem {
+  category: string
+  count: number
+  percentage: number
+  totalDiggs: number
+  totalEngagement: number
+  avgDiggs: number
+  avgEngagement: number
+}
+
+export interface PublishedHeatmapCell {
+  weekday: number
+  slot: number
+  count: number
+  totalEngagement: number
+  avgEngagement: number
+  avgDiggs: number
+}
+
+export interface PublishedAnalyticsSummary {
+  accountId: string
+  accountStats: {
+    followerCount: number | null
+    followingCount: number | null
+    totalFavorited: number | null
+    awemeCount: number | null
+  }
+  totals: {
+    postsCount: number
+    videoCount: number
+    galleryCount: number
+    liveCount: number
+    pinnedCount: number
+    privateCount: number
+    totalDiggs: number
+    totalComments: number
+    totalCollects: number
+    totalShares: number
+    totalPlays: number
+    totalDownloads: number
+    totalEngagement: number
+    hasPlayCount: boolean
+    avgDiggs: number
+    medianDiggs: number
+    avgEngagement: number
+    maxDiggs: number
+    totalDurationSec: number
+    avgDurationSec: number
+    collectToLikeRate: number
+    commentToLikeRate: number
+    shareToLikeRate: number
+    engagementPerPlayRate: number | null
+    earliestPublishedAt: number | null
+    latestPublishedAt: number | null
+    earliestYear: number | null
+    latestYear: number | null
+    lastMetricsUpdatedAt: number | null
+  }
+  monthlyTrends: PublishedPeriodPoint[]
+  yearlyTrends: PublishedPeriodPoint[]
+  posts: PublishedPostPoint[]
+  engagementMix: PublishedEngagementMixItem[]
+  diggTiers: PublishedDiggTierItem[]
+  durationPerformance: PublishedDurationPerfItem[]
+  categoryPerformance: PublishedCategoryPerfItem[]
+  postingHeatmap: PublishedHeatmapCell[]
+}
+
 export interface MediaImage {
   url: string
   liveUrl: string | null
@@ -262,6 +438,7 @@ export interface AppSnapshot {
   activeAccountId: string | null
   syncState: SyncState | null
   collectionSyncState: SyncState | null
+  postSyncState: SyncState | null
   batchState: BatchActionState | null
   preferences: Preferences
   engineStatus: EngineStatus
@@ -277,12 +454,17 @@ export interface ExportResult {
 }
 
 export type MenuCommand =
+  | 'account:switch'
+  | 'account:add'
   | 'sync:head'
   | 'sync:history'
   | 'sync:collectionsHead'
   | 'sync:collectionsHistory'
+  | 'sync:postsHead'
+  | 'sync:postsHistory'
   | 'nav:likes'
   | 'nav:collections'
+  | 'nav:posts'
   | 'nav:stats'
   | 'export:works'
   | 'view:focusSearch'

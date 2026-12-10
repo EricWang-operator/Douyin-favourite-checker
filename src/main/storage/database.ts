@@ -15,6 +15,14 @@ import {
   type LibraryScope,
   type LikedAtSource,
   type Preferences,
+  type PublishedAnalyticsSummary,
+  type PublishedCategoryPerfItem,
+  type PublishedDiggTierItem,
+  type PublishedDurationPerfItem,
+  type PublishedEngagementMixItem,
+  type PublishedHeatmapCell,
+  type PublishedPeriodPoint,
+  type PublishedPostPoint,
   type SyncMode,
   type SyncState,
   type SyncStatus,
@@ -29,7 +37,7 @@ import {
 } from '../../shared/contracts'
 import type { ErrorCode } from '../../shared/errors'
 
-const SCHEMA_VERSION = 2
+const SCHEMA_VERSION = 3
 
 const DEFAULT_PREFERENCES: Preferences = {
   theme: 'system',
@@ -45,6 +53,10 @@ CREATE TABLE IF NOT EXISTS accounts (
   sec_uid TEXT UNIQUE,
   nickname TEXT NOT NULL DEFAULT '抖音账号',
   avatar_url TEXT,
+  follower_count INTEGER,
+  following_count INTEGER,
+  total_favorited INTEGER,
+  aweme_count INTEGER,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   last_verified_at INTEGER
@@ -66,6 +78,13 @@ CREATE TABLE IF NOT EXISTS works (
   category_l1 TEXT NOT NULL DEFAULT '',
   category_l2 TEXT NOT NULL DEFAULT '',
   hashtags_json TEXT NOT NULL DEFAULT '[]',
+  digg_count INTEGER NOT NULL DEFAULT 0,
+  comment_count INTEGER NOT NULL DEFAULT 0,
+  collect_count INTEGER NOT NULL DEFAULT 0,
+  share_count INTEGER NOT NULL DEFAULT 0,
+  play_count INTEGER NOT NULL DEFAULT 0,
+  download_count INTEGER NOT NULL DEFAULT 0,
+  metrics_updated_at INTEGER,
   updated_at INTEGER NOT NULL
 );
 
@@ -159,6 +178,40 @@ CREATE TABLE IF NOT EXISTS collection_sync_state (
   error_code TEXT
 );
 
+CREATE TABLE IF NOT EXISTS posted_items (
+  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  aweme_id TEXT NOT NULL REFERENCES works(aweme_id) ON DELETE CASCADE,
+  generation INTEGER NOT NULL DEFAULT 0,
+  position INTEGER NOT NULL DEFAULT 0,
+  approx_posted_at INTEGER NOT NULL DEFAULT 0,
+  posted_at_source TEXT NOT NULL DEFAULT 'published_fallback',
+  is_top INTEGER NOT NULL DEFAULT 0,
+  private_status INTEGER NOT NULL DEFAULT 0,
+  first_seen_at INTEGER NOT NULL,
+  last_synced_at INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (account_id, aweme_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_posted_order
+  ON posted_items(account_id, generation DESC, position ASC);
+CREATE INDEX IF NOT EXISTS idx_posted_published
+  ON posted_items(account_id, approx_posted_at DESC);
+
+CREATE TABLE IF NOT EXISTS post_sync_state (
+  account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+  mode TEXT,
+  status TEXT NOT NULL DEFAULT 'idle',
+  tail_cursor TEXT NOT NULL DEFAULT '0',
+  history_done INTEGER NOT NULL DEFAULT 0,
+  total_pages_synced INTEGER NOT NULL DEFAULT 0,
+  session_pages INTEGER NOT NULL DEFAULT 0,
+  session_new_items INTEGER NOT NULL DEFAULT 0,
+  current_approx_year INTEGER,
+  last_sync_at INTEGER,
+  message TEXT,
+  error_code TEXT
+);
+
 CREATE TABLE IF NOT EXISTS preferences (
   key TEXT PRIMARY KEY,
   value_json TEXT NOT NULL
@@ -205,27 +258,47 @@ export interface StorageStats {
   worksCount: number
   likedItemsCount: number
   collectedItemsCount: number
+  postedItemsCount: number
   collectionFoldersCount: number
   cachedCoversCount: number
 }
 
-function syncTableFor(scope: LibraryScope = 'likes'): 'sync_state' | 'collection_sync_state' {
-  return scope === 'collections' ? 'collection_sync_state' : 'sync_state'
+function syncTableFor(
+  scope: LibraryScope = 'likes'
+): 'sync_state' | 'collection_sync_state' | 'post_sync_state' {
+  if (scope === 'collections') return 'collection_sync_state'
+  if (scope === 'posts') return 'post_sync_state'
+  return 'sync_state'
 }
 
-function itemsTableFor(scope: LibraryScope = 'likes'): 'liked_items' | 'collected_items' {
-  return scope === 'collections' ? 'collected_items' : 'liked_items'
+function itemsTableFor(
+  scope: LibraryScope = 'likes'
+): 'liked_items' | 'collected_items' | 'posted_items' {
+  if (scope === 'collections') return 'collected_items'
+  if (scope === 'posts') return 'posted_items'
+  return 'liked_items'
 }
 
-function approxColFor(scope: LibraryScope = 'likes'): 'approx_liked_at' | 'approx_collected_at' {
-  return scope === 'collections' ? 'approx_collected_at' : 'approx_liked_at'
+function approxColFor(
+  scope: LibraryScope = 'likes'
+): 'approx_liked_at' | 'approx_collected_at' | 'approx_posted_at' {
+  if (scope === 'collections') return 'approx_collected_at'
+  if (scope === 'posts') return 'approx_posted_at'
+  return 'approx_liked_at'
 }
 
-function sourceColFor(scope: LibraryScope = 'likes'): 'liked_at_source' | 'collected_at_source' {
-  return scope === 'collections' ? 'collected_at_source' : 'liked_at_source'
+function sourceColFor(
+  scope: LibraryScope = 'likes'
+): 'liked_at_source' | 'collected_at_source' | 'posted_at_source' {
+  if (scope === 'collections') return 'collected_at_source'
+  if (scope === 'posts') return 'posted_at_source'
+  return 'liked_at_source'
 }
 
 function effectiveTimestampSql(dimension: TimeDimension, scope: LibraryScope = 'likes'): string {
+  if (scope === 'posts') {
+    return 'w.published_at'
+  }
   if (dimension === 'liked') {
     const col = approxColFor(scope)
     return `CASE WHEN l.${col} > 0 THEN l.${col} ELSE w.published_at END`
@@ -262,6 +335,16 @@ function buildCategoryStats(
     .sort((a, b) => b.count - a.count || a.category.localeCompare(b.category, 'zh-CN'))
 }
 
+const ACCOUNT_SELECT_SQL = `
+  SELECT a.id, a.sec_uid, a.nickname, a.avatar_url,
+         a.follower_count, a.following_count, a.total_favorited, a.aweme_count,
+         a.created_at, a.updated_at, a.last_verified_at,
+         (SELECT COUNT(*) FROM liked_items l WHERE l.account_id = a.id) AS likes_count,
+         (SELECT COUNT(*) FROM collected_items c WHERE c.account_id = a.id) AS collections_count,
+         (SELECT COUNT(*) FROM posted_items p WHERE p.account_id = a.id) AS posts_count
+  FROM accounts a
+`
+
 export class Store {
   private readonly db: DatabaseSync
 
@@ -286,7 +369,21 @@ export class Store {
     }
     this.db.exec(SCHEMA_SQL)
 
-    // Ensure additive columns exist on pre-existing v1 `works` tables
+    // Ensure additive columns exist on pre-existing v1/v2 `works` and `accounts` tables
+    const accColumns = this.db.prepare('PRAGMA table_info(accounts)').all() as Array<{ name: string }>
+    const existingAccCols = new Set(accColumns.map((c) => c.name))
+    const additiveAccColumns: Array<[string, string]> = [
+      ['follower_count', 'INTEGER'],
+      ['following_count', 'INTEGER'],
+      ['total_favorited', 'INTEGER'],
+      ['aweme_count', 'INTEGER']
+    ]
+    for (const [col, def] of additiveAccColumns) {
+      if (!existingAccCols.has(col)) {
+        this.db.exec(`ALTER TABLE accounts ADD COLUMN ${col} ${def};`)
+      }
+    }
+
     const columns = this.db.prepare('PRAGMA table_info(works)').all() as Array<{ name: string }>
     const existingCols = new Set(columns.map((c) => c.name))
     const additiveColumns: Array<[string, string]> = [
@@ -294,7 +391,14 @@ export class Store {
       ['author_avatar_url', 'TEXT'],
       ['category_l1', "TEXT NOT NULL DEFAULT ''"],
       ['category_l2', "TEXT NOT NULL DEFAULT ''"],
-      ['hashtags_json', "TEXT NOT NULL DEFAULT '[]'"]
+      ['hashtags_json', "TEXT NOT NULL DEFAULT '[]'"],
+      ['digg_count', 'INTEGER NOT NULL DEFAULT 0'],
+      ['comment_count', 'INTEGER NOT NULL DEFAULT 0'],
+      ['collect_count', 'INTEGER NOT NULL DEFAULT 0'],
+      ['share_count', 'INTEGER NOT NULL DEFAULT 0'],
+      ['play_count', 'INTEGER NOT NULL DEFAULT 0'],
+      ['download_count', 'INTEGER NOT NULL DEFAULT 0'],
+      ['metrics_updated_at', 'INTEGER']
     ]
     for (const [col, def] of additiveColumns) {
       if (!existingCols.has(col)) {
@@ -319,24 +423,27 @@ export class Store {
       avatarUrl: row.avatar_url == null ? null : String(row.avatar_url),
       createdAt: Number(row.created_at),
       updatedAt: Number(row.updated_at),
-      lastVerifiedAt: row.last_verified_at == null ? null : Number(row.last_verified_at)
+      lastVerifiedAt: row.last_verified_at == null ? null : Number(row.last_verified_at),
+      likesCount: Number(row.likes_count ?? 0),
+      collectionsCount: Number(row.collections_count ?? 0),
+      postsCount: Number(row.posts_count ?? 0),
+      followerCount: row.follower_count == null ? null : Number(row.follower_count),
+      followingCount: row.following_count == null ? null : Number(row.following_count),
+      totalFavorited: row.total_favorited == null ? null : Number(row.total_favorited),
+      awemeCount: row.aweme_count == null ? null : Number(row.aweme_count)
     }
   }
 
   listAccounts(): Account[] {
     const rows = this.db
-      .prepare(
-        'SELECT id, sec_uid, nickname, avatar_url, created_at, updated_at, last_verified_at FROM accounts ORDER BY updated_at DESC, created_at ASC'
-      )
+      .prepare(`${ACCOUNT_SELECT_SQL} ORDER BY a.created_at ASC, a.id ASC`)
       .all() as Record<string, unknown>[]
     return rows.map((r) => this.mapAccount(r))
   }
 
   getAccount(accountId: string): Account | null {
     const row = this.db
-      .prepare(
-        'SELECT id, sec_uid, nickname, avatar_url, created_at, updated_at, last_verified_at FROM accounts WHERE id = ?'
-      )
+      .prepare(`${ACCOUNT_SELECT_SQL} WHERE a.id = ?`)
       .get(accountId) as Record<string, unknown> | undefined
     return row ? this.mapAccount(row) : null
   }
@@ -361,12 +468,26 @@ export class Store {
          VALUES (?, NULL, 'idle', '0', 0, 0, 0, 0)`
       )
       .run(id)
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO post_sync_state (account_id, mode, status, tail_cursor, history_done, total_pages_synced, session_pages, session_new_items)
+         VALUES (?, NULL, 'idle', '0', 0, 0, 0, 0)`
+      )
+      .run(id)
     return this.getAccount(id)!
   }
 
   updateAccountIdentity(
     accountId: string,
-    identity: { secUid: string; nickname: string; avatarUrl: string | null }
+    identity: {
+      secUid: string
+      nickname: string
+      avatarUrl: string | null
+      followerCount?: number | null
+      followingCount?: number | null
+      totalFavorited?: number | null
+      awemeCount?: number | null
+    }
   ): Account {
     const now = Math.floor(Date.now() / 1000)
     const existing = this.db
@@ -378,11 +499,196 @@ export class Store {
     this.db
       .prepare(
         `UPDATE accounts
-         SET sec_uid = ?, nickname = ?, avatar_url = ?, updated_at = ?, last_verified_at = ?
+         SET sec_uid = ?, nickname = ?, avatar_url = ?,
+             follower_count = COALESCE(?, follower_count),
+             following_count = COALESCE(?, following_count),
+             total_favorited = COALESCE(?, total_favorited),
+             aweme_count = COALESCE(?, aweme_count),
+             updated_at = ?, last_verified_at = ?
          WHERE id = ?`
       )
-      .run(identity.secUid, identity.nickname || '抖音用户', identity.avatarUrl, now, now, accountId)
+      .run(
+        identity.secUid,
+        identity.nickname || '抖音用户',
+        identity.avatarUrl,
+        identity.followerCount ?? null,
+        identity.followingCount ?? null,
+        identity.totalFavorited ?? null,
+        identity.awemeCount ?? null,
+        now,
+        now,
+        accountId
+      )
     return this.getAccount(accountId)!
+  }
+
+  bindAccountIdentity(
+    accountId: string,
+    identity: {
+      secUid: string
+      nickname: string
+      avatarUrl: string | null
+      followerCount?: number | null
+      followingCount?: number | null
+      totalFavorited?: number | null
+      awemeCount?: number | null
+    }
+  ): { account: Account; mergedFromAccountId: string | null } {
+    const now = Math.floor(Date.now() / 1000)
+    let mergedFromAccountId: string | null = null
+
+    this.db.exec('BEGIN')
+    try {
+      const target = this.db.prepare('SELECT id FROM accounts WHERE id = ?').get(accountId) as
+        | { id: string }
+        | undefined
+      if (!target) {
+        throw new Error('账号不存在')
+      }
+
+      const existing = this.db
+        .prepare('SELECT id, created_at FROM accounts WHERE sec_uid = ? AND id <> ?')
+        .get(identity.secUid, accountId) as { id: string; created_at: number } | undefined
+
+      const counts = this.db
+        .prepare(
+          `SELECT
+             (SELECT COUNT(*) FROM liked_items WHERE account_id = ?) AS likes_cnt,
+             (SELECT COUNT(*) FROM collected_items WHERE account_id = ?) AS cols_cnt,
+             (SELECT COUNT(*) FROM collection_folders WHERE account_id = ?) AS folders_cnt,
+             (SELECT COUNT(*) FROM posted_items WHERE account_id = ?) AS posts_cnt`
+        )
+        .get(accountId, accountId, accountId, accountId) as {
+        likes_cnt: number
+        cols_cnt: number
+        folders_cnt: number
+        posts_cnt: number
+      }
+
+      const isTargetEmpty =
+        Number(counts.likes_cnt) === 0 &&
+        Number(counts.cols_cnt) === 0 &&
+        Number(counts.folders_cnt) === 0 &&
+        Number(counts.posts_cnt) === 0
+
+      if (existing && isTargetEmpty) {
+        this.db.prepare('UPDATE accounts SET sec_uid = NULL WHERE id = ?').run(existing.id)
+        this.db
+          .prepare('UPDATE liked_items SET account_id = ? WHERE account_id = ?')
+          .run(accountId, existing.id)
+        this.db
+          .prepare('UPDATE collected_items SET account_id = ? WHERE account_id = ?')
+          .run(accountId, existing.id)
+        this.db
+          .prepare('UPDATE posted_items SET account_id = ? WHERE account_id = ?')
+          .run(accountId, existing.id)
+
+        // collection_folder_items references collection_folders(account_id, folder_id) without ON UPDATE CASCADE
+        this.db
+          .prepare(
+            `INSERT INTO collection_folders (account_id, folder_id, name, cover_url, remote_count, sort_order, updated_at)
+             SELECT ?, folder_id, name, cover_url, remote_count, sort_order, updated_at
+             FROM collection_folders
+             WHERE account_id = ?`
+          )
+          .run(accountId, existing.id)
+        this.db
+          .prepare('UPDATE collection_folder_items SET account_id = ? WHERE account_id = ?')
+          .run(accountId, existing.id)
+        this.db.prepare('DELETE FROM collection_folders WHERE account_id = ?').run(existing.id)
+
+        this.db.prepare('DELETE FROM sync_state WHERE account_id = ?').run(accountId)
+        this.db
+          .prepare('UPDATE sync_state SET account_id = ? WHERE account_id = ?')
+          .run(accountId, existing.id)
+        this.db.prepare('DELETE FROM collection_sync_state WHERE account_id = ?').run(accountId)
+        this.db
+          .prepare('UPDATE collection_sync_state SET account_id = ? WHERE account_id = ?')
+          .run(accountId, existing.id)
+        this.db.prepare('DELETE FROM post_sync_state WHERE account_id = ?').run(accountId)
+        this.db
+          .prepare('UPDATE post_sync_state SET account_id = ? WHERE account_id = ?')
+          .run(accountId, existing.id)
+
+        this.db
+          .prepare(
+            `UPDATE accounts
+             SET sec_uid = ?, nickname = ?, avatar_url = ?,
+                 follower_count = COALESCE(?, follower_count),
+                 following_count = COALESCE(?, following_count),
+                 total_favorited = COALESCE(?, total_favorited),
+                 aweme_count = COALESCE(?, aweme_count),
+                 created_at = ?, updated_at = ?, last_verified_at = ?
+             WHERE id = ?`
+          )
+          .run(
+            identity.secUid,
+            identity.nickname || '抖音用户',
+            identity.avatarUrl,
+            identity.followerCount ?? null,
+            identity.followingCount ?? null,
+            identity.totalFavorited ?? null,
+            identity.awemeCount ?? null,
+            existing.created_at,
+            now,
+            now,
+            accountId
+          )
+
+        this.db.prepare('DELETE FROM accounts WHERE id = ?').run(existing.id)
+
+        const storedActive = this.getActiveAccountId()
+        if (storedActive === existing.id) {
+          this.setActiveAccountId(accountId)
+        }
+        mergedFromAccountId = existing.id
+      } else {
+        if (existing) {
+          this.db.prepare('UPDATE accounts SET sec_uid = NULL WHERE id = ?').run(existing.id)
+        }
+        this.db
+          .prepare(
+            `UPDATE accounts
+             SET sec_uid = ?, nickname = ?, avatar_url = ?,
+                 follower_count = COALESCE(?, follower_count),
+                 following_count = COALESCE(?, following_count),
+                 total_favorited = COALESCE(?, total_favorited),
+                 aweme_count = COALESCE(?, aweme_count),
+                 updated_at = ?, last_verified_at = ?
+             WHERE id = ?`
+          )
+          .run(
+            identity.secUid,
+            identity.nickname || '抖音用户',
+            identity.avatarUrl,
+            identity.followerCount ?? null,
+            identity.followingCount ?? null,
+            identity.totalFavorited ?? null,
+            identity.awemeCount ?? null,
+            now,
+            now,
+            accountId
+          )
+      }
+
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+
+    return {
+      account: this.getAccount(accountId)!,
+      mergedFromAccountId
+    }
+  }
+
+  markAccountLoggedOut(accountId: string): Account | null {
+    const now = Math.floor(Date.now() / 1000)
+    this.db
+      .prepare('UPDATE accounts SET last_verified_at = NULL, updated_at = ? WHERE id = ?')
+      .run(now, accountId)
+    return this.getAccount(accountId)
   }
 
   deleteAccount(accountId: string): string[] {
@@ -395,12 +701,16 @@ export class Store {
              EXISTS (SELECT 1 FROM liked_items l WHERE l.aweme_id = w.aweme_id AND l.account_id = ?)
              OR EXISTS (SELECT 1 FROM collected_items c WHERE c.aweme_id = w.aweme_id AND c.account_id = ?)
              OR EXISTS (SELECT 1 FROM collection_folder_items f WHERE f.aweme_id = w.aweme_id AND f.account_id = ?)
+             OR EXISTS (SELECT 1 FROM posted_items p WHERE p.aweme_id = w.aweme_id AND p.account_id = ?)
            )
            AND NOT EXISTS (SELECT 1 FROM liked_items l2 WHERE l2.aweme_id = w.aweme_id AND l2.account_id <> ?)
            AND NOT EXISTS (SELECT 1 FROM collected_items c2 WHERE c2.aweme_id = w.aweme_id AND c2.account_id <> ?)
-           AND NOT EXISTS (SELECT 1 FROM collection_folder_items f2 WHERE f2.aweme_id = w.aweme_id AND f2.account_id <> ?)`
+           AND NOT EXISTS (SELECT 1 FROM collection_folder_items f2 WHERE f2.aweme_id = w.aweme_id AND f2.account_id <> ?)
+           AND NOT EXISTS (SELECT 1 FROM posted_items p2 WHERE p2.aweme_id = w.aweme_id AND p2.account_id <> ?)`
       )
-      .all(accountId, accountId, accountId, accountId, accountId, accountId) as { path: string }[]
+      .all(accountId, accountId, accountId, accountId, accountId, accountId, accountId, accountId) as {
+      path: string
+    }[]
 
     this.db.exec('BEGIN')
     try {
@@ -410,7 +720,8 @@ export class Store {
           `DELETE FROM works
            WHERE NOT EXISTS (SELECT 1 FROM liked_items l WHERE l.aweme_id = works.aweme_id)
              AND NOT EXISTS (SELECT 1 FROM collected_items c WHERE c.aweme_id = works.aweme_id)
-             AND NOT EXISTS (SELECT 1 FROM collection_folder_items f WHERE f.aweme_id = works.aweme_id)`
+             AND NOT EXISTS (SELECT 1 FROM collection_folder_items f WHERE f.aweme_id = works.aweme_id)
+             AND NOT EXISTS (SELECT 1 FROM posted_items p WHERE p.aweme_id = works.aweme_id)`
         )
         .run()
       this.db.exec('COMMIT')
@@ -573,7 +884,8 @@ export class Store {
   }
 
   resetHistoryCursor(accountId: string, scope: LibraryScope = 'likes'): SyncState {
-    const label = scope === 'collections' ? '收藏' : '历史点赞'
+    const label =
+      scope === 'collections' ? '收藏' : scope === 'posts' ? '发布作品' : '历史点赞'
     return this.updateSyncState(
       accountId,
       {
@@ -592,8 +904,10 @@ export class Store {
       INSERT INTO works (
         aweme_id, title, author_name, author_sec_uid, author_avatar_url,
         published_at, duration_ms, media_type, is_live, cover_url,
-        status, category_l1, category_l2, hashtags_json, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ok', ?, ?, ?, ?)
+        status, category_l1, category_l2, hashtags_json,
+        digg_count, comment_count, collect_count, share_count, play_count, download_count,
+        metrics_updated_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ok', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(aweme_id) DO UPDATE SET
         title = CASE WHEN excluded.title <> '' THEN excluded.title ELSE works.title END,
         author_name = CASE WHEN excluded.author_name <> '' THEN excluded.author_name ELSE works.author_name END,
@@ -607,6 +921,13 @@ export class Store {
         category_l1 = CASE WHEN excluded.category_l1 <> '' THEN excluded.category_l1 ELSE works.category_l1 END,
         category_l2 = CASE WHEN excluded.category_l2 <> '' THEN excluded.category_l2 ELSE works.category_l2 END,
         hashtags_json = CASE WHEN excluded.hashtags_json <> '[]' THEN excluded.hashtags_json ELSE works.hashtags_json END,
+        digg_count = CASE WHEN excluded.metrics_updated_at IS NOT NULL THEN excluded.digg_count ELSE works.digg_count END,
+        comment_count = CASE WHEN excluded.metrics_updated_at IS NOT NULL THEN excluded.comment_count ELSE works.comment_count END,
+        collect_count = CASE WHEN excluded.metrics_updated_at IS NOT NULL THEN excluded.collect_count ELSE works.collect_count END,
+        share_count = CASE WHEN excluded.metrics_updated_at IS NOT NULL THEN excluded.share_count ELSE works.share_count END,
+        play_count = CASE WHEN excluded.metrics_updated_at IS NOT NULL THEN excluded.play_count ELSE works.play_count END,
+        download_count = CASE WHEN excluded.metrics_updated_at IS NOT NULL THEN excluded.download_count ELSE works.download_count END,
+        metrics_updated_at = COALESCE(excluded.metrics_updated_at, works.metrics_updated_at),
         updated_at = excluded.updated_at
     `)
   }
@@ -618,6 +939,7 @@ export class Store {
   ): void {
     const hashtagsJson =
       Array.isArray(work.hashtags) && work.hashtags.length > 0 ? JSON.stringify(work.hashtags) : '[]'
+    const m = work.metrics
     stmt.run(
       work.awemeId,
       work.title,
@@ -632,6 +954,13 @@ export class Store {
       work.categoryL1 ?? '',
       work.categoryL2 ?? '',
       hashtagsJson,
+      m?.diggCount ?? 0,
+      m?.commentCount ?? 0,
+      m?.collectCount ?? 0,
+      m?.shareCount ?? 0,
+      m?.playCount ?? 0,
+      m?.downloadCount ?? 0,
+      m ? now : null,
       now
     )
   }
@@ -652,41 +981,76 @@ export class Store {
     )
     const upsertWorkStmt = this.prepareUpsertWorkStmt()
 
-    const upsertHeadStmt = this.db.prepare(`
-      INSERT INTO ${itemsTable} (
-        account_id, aweme_id, generation, position, ${approxCol}, ${sourceCol}, first_seen_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(account_id, aweme_id) DO UPDATE SET
-        generation = excluded.generation,
-        position = excluded.position,
-        ${approxCol} = CASE
-          WHEN ${itemsTable}.${sourceCol} = 'cursor_ms' AND ${itemsTable}.${approxCol} > 0
-            THEN ${itemsTable}.${approxCol}
-          ELSE excluded.${approxCol}
-        END,
-        ${sourceCol} = CASE
-          WHEN ${itemsTable}.${sourceCol} = 'cursor_ms' AND ${itemsTable}.${approxCol} > 0
-            THEN ${itemsTable}.${sourceCol}
-          ELSE excluded.${sourceCol}
-        END
-    `)
+    const isPosts = scope === 'posts'
+    const upsertHeadStmt = isPosts
+      ? this.db.prepare(`
+          INSERT INTO posted_items (
+            account_id, aweme_id, generation, position, approx_posted_at, posted_at_source,
+            is_top, private_status, first_seen_at, last_synced_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(account_id, aweme_id) DO UPDATE SET
+            generation = excluded.generation,
+            position = excluded.position,
+            approx_posted_at = CASE
+              WHEN excluded.approx_posted_at > 0 THEN excluded.approx_posted_at
+              ELSE posted_items.approx_posted_at
+            END,
+            is_top = excluded.is_top,
+            private_status = excluded.private_status,
+            last_synced_at = excluded.last_synced_at
+        `)
+      : this.db.prepare(`
+          INSERT INTO ${itemsTable} (
+            account_id, aweme_id, generation, position, ${approxCol}, ${sourceCol}, first_seen_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(account_id, aweme_id) DO UPDATE SET
+            generation = excluded.generation,
+            position = excluded.position,
+            ${approxCol} = CASE
+              WHEN ${itemsTable}.${sourceCol} = 'cursor_ms' AND ${itemsTable}.${approxCol} > 0
+                THEN ${itemsTable}.${approxCol}
+              ELSE excluded.${approxCol}
+            END,
+            ${sourceCol} = CASE
+              WHEN ${itemsTable}.${sourceCol} = 'cursor_ms' AND ${itemsTable}.${approxCol} > 0
+                THEN ${itemsTable}.${sourceCol}
+              ELSE excluded.${sourceCol}
+            END
+        `)
 
-    const insertHistoryStmt = this.db.prepare(`
-      INSERT INTO ${itemsTable} (
-        account_id, aweme_id, generation, position, ${approxCol}, ${sourceCol}, first_seen_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(account_id, aweme_id) DO UPDATE SET
-        ${approxCol} = CASE
-          WHEN ${itemsTable}.${sourceCol} = 'published_fallback' AND excluded.${sourceCol} = 'cursor_ms'
-            THEN excluded.${approxCol}
-          ELSE ${itemsTable}.${approxCol}
-        END,
-        ${sourceCol} = CASE
-          WHEN ${itemsTable}.${sourceCol} = 'published_fallback' AND excluded.${sourceCol} = 'cursor_ms'
-            THEN 'cursor_ms'
-          ELSE ${itemsTable}.${sourceCol}
-        END
-    `)
+    const insertHistoryStmt = isPosts
+      ? this.db.prepare(`
+          INSERT INTO posted_items (
+            account_id, aweme_id, generation, position, approx_posted_at, posted_at_source,
+            is_top, private_status, first_seen_at, last_synced_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(account_id, aweme_id) DO UPDATE SET
+            generation = excluded.generation,
+            position = excluded.position,
+            approx_posted_at = CASE
+              WHEN excluded.approx_posted_at > 0 THEN excluded.approx_posted_at
+              ELSE posted_items.approx_posted_at
+            END,
+            is_top = excluded.is_top,
+            private_status = excluded.private_status,
+            last_synced_at = excluded.last_synced_at
+        `)
+      : this.db.prepare(`
+          INSERT INTO ${itemsTable} (
+            account_id, aweme_id, generation, position, ${approxCol}, ${sourceCol}, first_seen_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(account_id, aweme_id) DO UPDATE SET
+            ${approxCol} = CASE
+              WHEN ${itemsTable}.${sourceCol} = 'published_fallback' AND excluded.${sourceCol} = 'cursor_ms'
+                THEN excluded.${approxCol}
+              ELSE ${itemsTable}.${approxCol}
+            END,
+            ${sourceCol} = CASE
+              WHEN ${itemsTable}.${sourceCol} = 'published_fallback' AND excluded.${sourceCol} = 'cursor_ms'
+                THEN 'cursor_ms'
+              ELSE ${itemsTable}.${sourceCol}
+            END
+        `)
 
     this.db.exec('BEGIN')
     try {
@@ -708,7 +1072,21 @@ export class Store {
 
         this.runUpsertWork(upsertWorkStmt, item.work, now)
 
-        if (input.mode === 'head') {
+        if (isPosts) {
+          const stmt = input.mode === 'head' ? upsertHeadStmt : insertHistoryStmt
+          stmt.run(
+            input.accountId,
+            item.work.awemeId,
+            input.generation,
+            pos,
+            item.approxLikedAt,
+            item.likedAtSource,
+            item.work.isTop ? 1 : 0,
+            item.work.privateStatus ?? 0,
+            now,
+            now
+          )
+        } else if (input.mode === 'head') {
           upsertHeadStmt.run(
             input.accountId,
             item.work.awemeId,
@@ -920,6 +1298,10 @@ export class Store {
         this.db
           .prepare(`DELETE FROM liked_items WHERE account_id = ? AND aweme_id IN (${placeholders})`)
           .run(accountId, ...cleanIds)
+      } else if (scope === 'posts') {
+        this.db
+          .prepare(`DELETE FROM posted_items WHERE account_id = ? AND aweme_id IN (${placeholders})`)
+          .run(accountId, ...cleanIds)
       } else {
         this.db
           .prepare(
@@ -941,7 +1323,8 @@ export class Store {
              AND local_cover_path IS NOT NULL
              AND NOT EXISTS (SELECT 1 FROM liked_items l WHERE l.aweme_id = works.aweme_id)
              AND NOT EXISTS (SELECT 1 FROM collected_items c WHERE c.aweme_id = works.aweme_id)
-             AND NOT EXISTS (SELECT 1 FROM collection_folder_items f WHERE f.aweme_id = works.aweme_id)`
+             AND NOT EXISTS (SELECT 1 FROM collection_folder_items f WHERE f.aweme_id = works.aweme_id)
+             AND NOT EXISTS (SELECT 1 FROM posted_items p WHERE p.aweme_id = works.aweme_id)`
         )
         .all(...cleanIds) as Array<{ path: string }>
 
@@ -951,7 +1334,8 @@ export class Store {
            WHERE aweme_id IN (${placeholders})
              AND NOT EXISTS (SELECT 1 FROM liked_items l WHERE l.aweme_id = works.aweme_id)
              AND NOT EXISTS (SELECT 1 FROM collected_items c WHERE c.aweme_id = works.aweme_id)
-             AND NOT EXISTS (SELECT 1 FROM collection_folder_items f WHERE f.aweme_id = works.aweme_id)`
+             AND NOT EXISTS (SELECT 1 FROM collection_folder_items f WHERE f.aweme_id = works.aweme_id)
+             AND NOT EXISTS (SELECT 1 FROM posted_items p WHERE p.aweme_id = works.aweme_id)`
         )
         .run(...cleanIds)
 
@@ -1131,6 +1515,18 @@ export class Store {
         return 'ORDER BY w.published_at DESC, l.generation DESC, l.position ASC'
       case 'published_asc':
         return 'ORDER BY w.published_at ASC, l.generation ASC, l.position DESC'
+      case 'digg_desc':
+        return 'ORDER BY w.digg_count DESC, w.published_at DESC'
+      case 'comment_desc':
+        return 'ORDER BY w.comment_count DESC, w.published_at DESC'
+      case 'collect_desc':
+        return 'ORDER BY w.collect_count DESC, w.published_at DESC'
+      case 'share_desc':
+        return 'ORDER BY w.share_count DESC, w.published_at DESC'
+      case 'play_desc':
+        return 'ORDER BY w.play_count DESC, w.digg_count DESC, w.published_at DESC'
+      case 'engagement_desc':
+        return 'ORDER BY (w.digg_count + w.comment_count + w.collect_count + w.share_count) DESC, w.published_at DESC'
       case 'liked_desc':
       default:
         return useFolder
@@ -1165,17 +1561,29 @@ export class Store {
       generation: Number(row.generation ?? 0),
       position: Number(row.position ?? 0),
       category: classified.category,
-      categorySource: classified.source
+      categorySource: classified.source,
+      diggCount: Number(row.digg_count ?? 0),
+      commentCount: Number(row.comment_count ?? 0),
+      collectCount: Number(row.collect_count ?? 0),
+      shareCount: Number(row.share_count ?? 0),
+      playCount: Number(row.play_count ?? 0),
+      downloadCount: Number(row.download_count ?? 0),
+      metricsUpdatedAt: row.metrics_updated_at == null ? null : Number(row.metrics_updated_at),
+      ...(row.is_top !== undefined ? { isTop: Number(row.is_top) === 1 } : {}),
+      ...(row.private_status !== undefined ? { privateStatus: Number(row.private_status ?? 0) } : {})
     }
   }
 
   private selectColsSql(scope: LibraryScope): string {
     const approxCol = approxColFor(scope)
     const sourceCol = sourceColFor(scope)
+    const postExtra = scope === 'posts' ? ', l.is_top, l.private_status' : ''
     return `w.aweme_id, w.title, w.author_name, w.author_avatar_url, w.published_at, w.duration_ms,
             w.media_type, w.is_live, w.cover_url, w.local_cover_path, w.status,
             w.category_l1, w.category_l2, w.hashtags_json,
-            l.${approxCol} AS approx_time, l.${sourceCol} AS time_source, l.generation, l.position`
+            w.digg_count, w.comment_count, w.collect_count, w.share_count, w.play_count,
+            w.download_count, w.metrics_updated_at,
+            l.${approxCol} AS approx_time, l.${sourceCol} AS time_source, l.generation, l.position${postExtra}`
   }
 
   queryWorks(query: WorksQuery): WorksPage {
@@ -1514,6 +1922,481 @@ export class Store {
     }
   }
 
+  getPublishedAnalytics(accountId: string): PublishedAnalyticsSummary {
+    const accRow = this.db
+      .prepare(
+        `SELECT follower_count, following_count, total_favorited, aweme_count
+         FROM accounts
+         WHERE id = ?`
+      )
+      .get(accountId) as Record<string, unknown> | undefined
+
+    const accountStats = {
+      followerCount: accRow?.follower_count == null ? null : Number(accRow.follower_count),
+      followingCount: accRow?.following_count == null ? null : Number(accRow.following_count),
+      totalFavorited: accRow?.total_favorited == null ? null : Number(accRow.total_favorited),
+      awemeCount: accRow?.aweme_count == null ? null : Number(accRow.aweme_count)
+    }
+
+    const rows = this.db
+      .prepare(
+        `SELECT
+           w.aweme_id, w.title, w.published_at, w.duration_ms, w.media_type, w.is_live,
+           w.cover_url, w.local_cover_path, w.category_l1, w.category_l2, w.hashtags_json,
+           w.digg_count, w.comment_count, w.collect_count, w.share_count, w.play_count,
+           w.download_count, w.metrics_updated_at,
+           p.is_top, p.private_status
+         FROM posted_items p
+         JOIN works w ON w.aweme_id = p.aweme_id
+         WHERE p.account_id = ?
+         ORDER BY w.published_at DESC, p.generation DESC, p.position ASC`
+      )
+      .all(accountId) as Record<string, unknown>[]
+
+    let videoCount = 0
+    let galleryCount = 0
+    let liveCount = 0
+    let pinnedCount = 0
+    let privateCount = 0
+    let totalDiggs = 0
+    let totalComments = 0
+    let totalCollects = 0
+    let totalShares = 0
+    let totalPlays = 0
+    let totalDownloads = 0
+    let maxDiggs = 0
+    let totalDurationMs = 0
+    let videoWithDurationCount = 0
+    let earliestPublishedAt: number | null = null
+    let latestPublishedAt: number | null = null
+    let earliestYear: number | null = null
+    let latestYear: number | null = null
+    let lastMetricsUpdatedAt: number | null = null
+
+    const diggValues: number[] = []
+    const posts: PublishedPostPoint[] = []
+
+    type PeriodAccum = {
+      key: string
+      label: string
+      year: number
+      month?: number
+      postsCount: number
+      diggCount: number
+      commentCount: number
+      collectCount: number
+      shareCount: number
+      playCount: number
+      engagementCount: number
+    }
+    const monthMap = new Map<string, PeriodAccum>()
+    const yearMap = new Map<number, PeriodAccum>()
+
+    const durBuckets: Record<
+      'short' | 'medium' | 'long' | 'extra_long' | 'gallery',
+      {
+        label: string
+        count: number
+        diggs: number
+        comments: number
+        collects: number
+        shares: number
+        engagement: number
+      }
+    > = {
+      short: { label: '15 秒内短视频', count: 0, diggs: 0, comments: 0, collects: 0, shares: 0, engagement: 0 },
+      medium: { label: '15–60 秒', count: 0, diggs: 0, comments: 0, collects: 0, shares: 0, engagement: 0 },
+      long: { label: '1–3 分钟中视频', count: 0, diggs: 0, comments: 0, collects: 0, shares: 0, engagement: 0 },
+      extra_long: { label: '3 分钟以上长视频', count: 0, diggs: 0, comments: 0, collects: 0, shares: 0, engagement: 0 },
+      gallery: { label: '图集 / 实况', count: 0, diggs: 0, comments: 0, collects: 0, shares: 0, engagement: 0 }
+    }
+
+    const catMap = new Map<string, { count: number; totalDiggs: number; totalEngagement: number }>()
+    const heatmapAccum: Array<{ count: number; totalEngagement: number; totalDiggs: number }> =
+      Array.from({ length: 42 }, () => ({ count: 0, totalEngagement: 0, totalDiggs: 0 }))
+
+    const tierDefs: Array<{ key: string; label: string; min: number; max: number | null; count: number }> = [
+      { key: '0_10', label: '0–10', min: 0, max: 10, count: 0 },
+      { key: '11_100', label: '11–100', min: 11, max: 100, count: 0 },
+      { key: '101_1k', label: '101–1千', min: 101, max: 1000, count: 0 },
+      { key: '1k_1w', label: '1千–1万', min: 1001, max: 10000, count: 0 },
+      { key: '1w_10w', label: '1万–10万', min: 10001, max: 100000, count: 0 },
+      { key: '10w_plus', label: '10万+', min: 100001, max: null, count: 0 }
+    ]
+
+    for (const row of rows) {
+      const awemeId = String(row.aweme_id)
+      const title = String(row.title ?? '')
+      const publishedAt = Number(row.published_at ?? 0)
+      const durationMs = Number(row.duration_ms ?? 0)
+      const mediaType = row.media_type === 'gallery' ? 'gallery' : 'video'
+      const isLive = Number(row.is_live) === 1
+      const isTop = Number(row.is_top) === 1
+      const privateStatus = Number(row.private_status ?? 0)
+      const localCoverPath = row.local_cover_path == null ? null : String(row.local_cover_path)
+      const coverUrl = row.cover_url == null ? null : String(row.cover_url)
+
+      const diggCount = Number(row.digg_count ?? 0)
+      const commentCount = Number(row.comment_count ?? 0)
+      const collectCount = Number(row.collect_count ?? 0)
+      const shareCount = Number(row.share_count ?? 0)
+      const playCount = Number(row.play_count ?? 0)
+      const downloadCount = Number(row.download_count ?? 0)
+      const engagementCount = diggCount + commentCount + collectCount + shareCount
+      const metricsUpdatedAt = row.metrics_updated_at == null ? null : Number(row.metrics_updated_at)
+
+      if (metricsUpdatedAt !== null && (lastMetricsUpdatedAt === null || metricsUpdatedAt > lastMetricsUpdatedAt)) {
+        lastMetricsUpdatedAt = metricsUpdatedAt
+      }
+
+      if (mediaType === 'gallery') {
+        galleryCount++
+      } else {
+        videoCount++
+        if (durationMs > 0) {
+          totalDurationMs += durationMs
+          videoWithDurationCount++
+        }
+      }
+      if (isLive) liveCount++
+      if (isTop) pinnedCount++
+      if (privateStatus > 0) privateCount++
+
+      totalDiggs += diggCount
+      totalComments += commentCount
+      totalCollects += collectCount
+      totalShares += shareCount
+      totalPlays += playCount
+      totalDownloads += downloadCount
+      if (diggCount > maxDiggs) maxDiggs = diggCount
+      diggValues.push(diggCount)
+
+      for (const tier of tierDefs) {
+        if (diggCount >= tier.min && (tier.max === null || diggCount <= tier.max)) {
+          tier.count++
+          break
+        }
+      }
+
+      const classified = classifyWorkCategory({
+        categoryL1: typeof row.category_l1 === 'string' ? row.category_l1 : '',
+        categoryL2: typeof row.category_l2 === 'string' ? row.category_l2 : '',
+        hashtags: parseHashtagsJson(row.hashtags_json),
+        title
+      })
+
+      const catEntry = catMap.get(classified.category) ?? { count: 0, totalDiggs: 0, totalEngagement: 0 }
+      catEntry.count++
+      catEntry.totalDiggs += diggCount
+      catEntry.totalEngagement += engagementCount
+      catMap.set(classified.category, catEntry)
+
+      const durKey: keyof typeof durBuckets =
+        mediaType === 'gallery'
+          ? 'gallery'
+          : durationMs / 1000 < 15
+            ? 'short'
+            : durationMs / 1000 < 60
+              ? 'medium'
+              : durationMs / 1000 < 180
+                ? 'long'
+                : 'extra_long'
+      const dbkt = durBuckets[durKey]
+      dbkt.count++
+      dbkt.diggs += diggCount
+      dbkt.comments += commentCount
+      dbkt.collects += collectCount
+      dbkt.shares += shareCount
+      dbkt.engagement += engagementCount
+
+      posts.push({
+        awemeId,
+        title,
+        publishedAt,
+        durationMs,
+        mediaType,
+        isLive,
+        isTop,
+        privateStatus,
+        coverUrl,
+        localCoverUrl: localCoverPath ? `dfc-media://cover/${awemeId}` : null,
+        category: classified.category,
+        diggCount,
+        commentCount,
+        collectCount,
+        shareCount,
+        playCount,
+        engagementCount
+      })
+
+      if (publishedAt > 0) {
+        if (earliestPublishedAt === null || publishedAt < earliestPublishedAt) {
+          earliestPublishedAt = publishedAt
+        }
+        if (latestPublishedAt === null || publishedAt > latestPublishedAt) {
+          latestPublishedAt = publishedAt
+        }
+
+        const dt = new Date(publishedAt * 1000)
+        const yr = dt.getFullYear()
+        const mo = dt.getMonth() + 1
+        if (yr >= MIN_VALID_YEAR && yr <= MAX_VALID_YEAR) {
+          if (earliestYear === null || yr < earliestYear) earliestYear = yr
+          if (latestYear === null || yr > latestYear) latestYear = yr
+
+          const mKey = `${yr}-${String(mo).padStart(2, '0')}`
+          let mp = monthMap.get(mKey)
+          if (!mp) {
+            mp = {
+              key: mKey,
+              label: mKey,
+              year: yr,
+              month: mo,
+              postsCount: 0,
+              diggCount: 0,
+              commentCount: 0,
+              collectCount: 0,
+              shareCount: 0,
+              playCount: 0,
+              engagementCount: 0
+            }
+            monthMap.set(mKey, mp)
+          }
+          mp.postsCount++
+          mp.diggCount += diggCount
+          mp.commentCount += commentCount
+          mp.collectCount += collectCount
+          mp.shareCount += shareCount
+          mp.playCount += playCount
+          mp.engagementCount += engagementCount
+
+          let yp = yearMap.get(yr)
+          if (!yp) {
+            yp = {
+              key: String(yr),
+              label: `${yr}年`,
+              year: yr,
+              postsCount: 0,
+              diggCount: 0,
+              commentCount: 0,
+              collectCount: 0,
+              shareCount: 0,
+              playCount: 0,
+              engagementCount: 0
+            }
+            yearMap.set(yr, yp)
+          }
+          yp.postsCount++
+          yp.diggCount += diggCount
+          yp.commentCount += commentCount
+          yp.collectCount += collectCount
+          yp.shareCount += shareCount
+          yp.playCount += playCount
+          yp.engagementCount += engagementCount
+
+          const weekday = (dt.getDay() + 6) % 7 // 0=Mon..6=Sun
+          const hr = dt.getHours()
+          const slot = hr < 6 ? 0 : hr < 9 ? 1 : hr < 12 ? 2 : hr < 18 ? 3 : hr < 22 ? 4 : 5
+          const cell = heatmapAccum[weekday * 6 + slot]!
+          cell.count++
+          cell.totalEngagement += engagementCount
+          cell.totalDiggs += diggCount
+        }
+      }
+    }
+
+    const round1 = (val: number) => Math.round(val * 10) / 10
+    const toPeriodPoint = (p: PeriodAccum): PublishedPeriodPoint => ({
+      ...p,
+      avgEngagement: p.postsCount > 0 ? round1(p.engagementCount / p.postsCount) : 0,
+      avgDiggs: p.postsCount > 0 ? round1(p.diggCount / p.postsCount) : 0
+    })
+
+    const monthlyTrends: PublishedPeriodPoint[] = []
+    if (monthMap.size > 0) {
+      const sortedKeys = [...monthMap.keys()].sort()
+      const firstKey = sortedKeys[0]!
+      const lastKey = sortedKeys[sortedKeys.length - 1]!
+      const [fy, fm] = firstKey.split('-').map(Number) as [number, number]
+      const [ly, lm] = lastKey.split('-').map(Number) as [number, number]
+      const spanMonths = (ly - fy) * 12 + (lm - fm) + 1
+      if (spanMonths <= 60) {
+        let curY = fy
+        let curM = fm
+        while (curY < ly || (curY === ly && curM <= lm)) {
+          const k = `${curY}-${String(curM).padStart(2, '0')}`
+          const existing = monthMap.get(k)
+          monthlyTrends.push(
+            existing
+              ? toPeriodPoint(existing)
+              : {
+                  key: k,
+                  label: k,
+                  year: curY,
+                  month: curM,
+                  postsCount: 0,
+                  diggCount: 0,
+                  commentCount: 0,
+                  collectCount: 0,
+                  shareCount: 0,
+                  playCount: 0,
+                  engagementCount: 0,
+                  avgEngagement: 0,
+                  avgDiggs: 0
+                }
+          )
+          curM++
+          if (curM > 12) {
+            curM = 1
+            curY++
+          }
+        }
+      } else {
+        for (const k of sortedKeys) {
+          monthlyTrends.push(toPeriodPoint(monthMap.get(k)!))
+        }
+      }
+    }
+
+    const yearlyTrends: PublishedPeriodPoint[] = []
+    if (earliestYear !== null && latestYear !== null) {
+      for (let yr = earliestYear; yr <= latestYear; yr++) {
+        const existing = yearMap.get(yr)
+        yearlyTrends.push(
+          existing
+            ? toPeriodPoint(existing)
+            : {
+                key: String(yr),
+                label: `${yr}年`,
+                year: yr,
+                postsCount: 0,
+                diggCount: 0,
+                commentCount: 0,
+                collectCount: 0,
+                shareCount: 0,
+                playCount: 0,
+                engagementCount: 0,
+                avgEngagement: 0,
+                avgDiggs: 0
+              }
+        )
+      }
+    }
+
+    posts.sort((a, b) => b.engagementCount - a.engagementCount || b.publishedAt - a.publishedAt)
+
+    const postsCount = rows.length
+    const totalEngagement = totalDiggs + totalComments + totalCollects + totalShares
+    const hasPlayCount = totalPlays > 0
+
+    diggValues.sort((a, b) => a - b)
+    const medianDiggs =
+      postsCount === 0
+        ? 0
+        : postsCount % 2 === 1
+          ? diggValues[(postsCount - 1) / 2]!
+          : round1((diggValues[postsCount / 2 - 1]! + diggValues[postsCount / 2]!) / 2)
+
+    const pctOf = (part: number, whole: number) => (whole > 0 ? round1((part / whole) * 100) : 0)
+
+    const engagementMix: PublishedEngagementMixItem[] = [
+      { key: 'digg', label: '点赞', count: totalDiggs, percentage: pctOf(totalDiggs, totalEngagement) },
+      { key: 'collect', label: '收藏', count: totalCollects, percentage: pctOf(totalCollects, totalEngagement) },
+      { key: 'comment', label: '评论', count: totalComments, percentage: pctOf(totalComments, totalEngagement) },
+      { key: 'share', label: '分享', count: totalShares, percentage: pctOf(totalShares, totalEngagement) }
+    ]
+
+    const diggTiers: PublishedDiggTierItem[] = tierDefs.map((t) => ({
+      ...t,
+      percentage: pctOf(t.count, postsCount)
+    }))
+
+    const durationPerformance: PublishedDurationPerfItem[] = (
+      Object.entries(durBuckets) as Array<
+        [keyof typeof durBuckets, (typeof durBuckets)[keyof typeof durBuckets]]
+      >
+    )
+      .filter(([, b]) => b.count > 0)
+      .map(([key, b]) => ({
+        key,
+        label: b.label,
+        count: b.count,
+        percentage: pctOf(b.count, postsCount),
+        avgDiggs: round1(b.diggs / b.count),
+        avgComments: round1(b.comments / b.count),
+        avgCollects: round1(b.collects / b.count),
+        avgShares: round1(b.shares / b.count),
+        avgEngagement: round1(b.engagement / b.count),
+        totalEngagement: b.engagement
+      }))
+
+    const categoryPerformance: PublishedCategoryPerfItem[] = [...catMap.entries()]
+      .map(([category, stats]) => ({
+        category,
+        count: stats.count,
+        percentage: pctOf(stats.count, postsCount),
+        totalDiggs: stats.totalDiggs,
+        totalEngagement: stats.totalEngagement,
+        avgDiggs: round1(stats.totalDiggs / stats.count),
+        avgEngagement: round1(stats.totalEngagement / stats.count)
+      }))
+      .sort((a, b) => b.count - a.count || b.totalEngagement - a.totalEngagement)
+
+    const postingHeatmap: PublishedHeatmapCell[] = heatmapAccum.map((cell, idx) => ({
+      weekday: Math.floor(idx / 6),
+      slot: idx % 6,
+      count: cell.count,
+      totalEngagement: cell.totalEngagement,
+      avgEngagement: cell.count > 0 ? round1(cell.totalEngagement / cell.count) : 0,
+      avgDiggs: cell.count > 0 ? round1(cell.totalDiggs / cell.count) : 0
+    }))
+
+    return {
+      accountId,
+      accountStats,
+      totals: {
+        postsCount,
+        videoCount,
+        galleryCount,
+        liveCount,
+        pinnedCount,
+        privateCount,
+        totalDiggs,
+        totalComments,
+        totalCollects,
+        totalShares,
+        totalPlays,
+        totalDownloads,
+        totalEngagement,
+        hasPlayCount,
+        avgDiggs: postsCount > 0 ? round1(totalDiggs / postsCount) : 0,
+        medianDiggs,
+        avgEngagement: postsCount > 0 ? round1(totalEngagement / postsCount) : 0,
+        maxDiggs,
+        totalDurationSec: Math.round(totalDurationMs / 1000),
+        avgDurationSec:
+          videoWithDurationCount > 0 ? Math.round(totalDurationMs / 1000 / videoWithDurationCount) : 0,
+        collectToLikeRate: pctOf(totalCollects, totalDiggs),
+        commentToLikeRate: pctOf(totalComments, totalDiggs),
+        shareToLikeRate: pctOf(totalShares, totalDiggs),
+        engagementPerPlayRate: hasPlayCount ? pctOf(totalEngagement, totalPlays) : null,
+        earliestPublishedAt,
+        latestPublishedAt,
+        earliestYear,
+        latestYear,
+        lastMetricsUpdatedAt
+      },
+      monthlyTrends,
+      yearlyTrends,
+      posts,
+      engagementMix,
+      diggTiers,
+      durationPerformance,
+      categoryPerformance,
+      postingHeatmap
+    }
+  }
+
   getPreferences(): Preferences {
     const rows = this.db.prepare('SELECT key, value_json FROM preferences').all() as Array<{
       key: string
@@ -1557,6 +2440,32 @@ export class Store {
     return this.getPreferences()
   }
 
+  getActiveAccountId(): string | null {
+    const row = this.db
+      .prepare('SELECT value_json FROM preferences WHERE key = ?')
+      .get('activeAccountId') as { value_json: string } | undefined
+    if (!row) return null
+    try {
+      const val = JSON.parse(row.value_json)
+      return typeof val === 'string' && val.length > 0 ? val : null
+    } catch {
+      return null
+    }
+  }
+
+  setActiveAccountId(accountId: string | null): void {
+    if (!accountId) {
+      this.db.prepare('DELETE FROM preferences WHERE key = ?').run('activeAccountId')
+      return
+    }
+    this.db
+      .prepare(
+        `INSERT INTO preferences (key, value_json) VALUES (?, ?)
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json`
+      )
+      .run('activeAccountId', JSON.stringify(accountId))
+  }
+
   getStats(): StorageStats {
     const accountsCount = Number(
       (this.db.prepare('SELECT COUNT(*) AS c FROM accounts').get() as { c: number }).c
@@ -1569,6 +2478,9 @@ export class Store {
     )
     const collectedItemsCount = Number(
       (this.db.prepare('SELECT COUNT(*) AS c FROM collected_items').get() as { c: number }).c
+    )
+    const postedItemsCount = Number(
+      (this.db.prepare('SELECT COUNT(*) AS c FROM posted_items').get() as { c: number }).c
     )
     const collectionFoldersCount = Number(
       (this.db.prepare('SELECT COUNT(*) AS c FROM collection_folders').get() as { c: number }).c
@@ -1585,6 +2497,7 @@ export class Store {
       worksCount,
       likedItemsCount,
       collectedItemsCount,
+      postedItemsCount,
       collectionFoldersCount,
       cachedCoversCount
     }

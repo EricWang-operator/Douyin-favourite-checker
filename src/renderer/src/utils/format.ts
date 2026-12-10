@@ -23,3 +23,24 @@ export function formatRelativeTime(unixSeconds: number | null): string {
   if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`
   return formatYearMonthDate(unixSeconds)
 }
+
+export function formatCompactNumber(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return '0'
+  if (n >= 100_000_000) {
+    const val = n / 100_000_000
+    return `${val >= 10 ? Math.round(val) : val.toFixed(1)}亿`
+  }
+  if (n >= 10_000) {
+    const val = n / 10_000
+    return `${val >= 100 ? Math.round(val) : val.toFixed(1)}万`
+  }
+  return n.toLocaleString()
+}
+
+export function extractIpcErrorMessage(err: unknown, fallback = '操作失败'): string {
+  const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : ''
+  const cleaned = raw
+    .replace(/^Error invoking remote method '[^']+':\s*(?:(?:App)?Error:\s*)?/i, '')
+    .trim()
+  return cleaned || fallback
+}

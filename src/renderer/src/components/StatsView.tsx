@@ -20,20 +20,31 @@ import type {
   AuthorStatItem,
   CategoryStatItem,
   LibraryScope,
+  PublishedAnalyticsSummary,
   TimeDimension,
   YearlyTrendPoint
 } from '../../../shared/contracts'
+import { PublishedStatsPanel } from './PublishedStatsPanel'
 
 interface StatsViewProps {
+  activeTab: 'library' | 'published'
+  onChangeTab: (tab: 'library' | 'published') => void
   analytics: AnalyticsSummary | null
+  publishedAnalytics: PublishedAnalyticsSummary | null
   loading: boolean
+  publishedLoading: boolean
   dimension: TimeDimension
   hasAccount: boolean
   onChangeDimension: (dim: TimeDimension) => void
   onRefresh: () => void
+  onRefreshPublished: () => void
   onDrillDownAuthor: (authorName: string, scope: LibraryScope) => void
   onDrillDownYear: (year: number, scope: LibraryScope) => void
   onDrillDownCategory: (category: string, scope: LibraryScope) => void
+  onPlayPublishedPost: (awemeId: string) => void
+  onDrillDownPublishedPeriod: (year: number, month: number | null) => void
+  onDrillDownPublishedCategory: (category: string) => void
+  onStartSyncPosts: () => void
   onGoToSync: (scope: LibraryScope) => void
 }
 
@@ -866,39 +877,30 @@ export function StatsView(props: StatsViewProps) {
     return { list: data.categoriesCombined, total: data.totals.uniqueWorksCount }
   }, [data, categoryScope])
 
-  if (!props.hasAccount || (data && data.totals.uniqueWorksCount === 0)) {
+  if (!props.hasAccount) {
     return (
       <div className="flex-1 flex flex-col items-center justify-center p-8 text-center max-w-md mx-auto">
         <div className="w-14 h-14 rounded-2xl bg-rose-500/12 text-rose-500 flex items-center justify-center mb-4">
           <BarChart3 className="w-7 h-7" />
         </div>
         <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
-          同步数据后即可生成可视化统计
+          连接抖音账号后即可查看数据统计
         </h2>
         <p className="mt-2 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
-          这里将展示你最常点赞的博主排行、每年点赞与收藏总数趋势折线图，以及你偏好的视频内容类型比例分布。
+          这里将展示你最常点赞的博主排行、每年点赞与收藏趋势、以及你发布作品的全面数据图表看板。
         </p>
-        {props.hasAccount && (
-          <div className="mt-5 flex items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => props.onGoToSync('likes')}
-              className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-rose-500 text-white hover:bg-rose-600 transition"
-            >
-              前往同步点赞
-            </button>
-            <button
-              type="button"
-              onClick={() => props.onGoToSync('collections')}
-              className="px-3.5 py-2 rounded-xl text-xs font-medium bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-200 dark:hover:bg-zinc-700 transition"
-            >
-              前往同步收藏夹
-            </button>
-          </div>
-        )}
       </div>
     )
   }
+
+  const isPublishedTab = props.activeTab === 'published'
+  const pubTotals = props.publishedAnalytics?.totals
+  const pubSpanText =
+    pubTotals?.earliestYear && pubTotals?.latestYear
+      ? pubTotals.earliestYear === pubTotals.latestYear
+        ? `${pubTotals.earliestYear} 年`
+        : `${pubTotals.earliestYear} — ${pubTotals.latestYear}`
+      : '暂无年份'
 
   const topCreator = data?.topAuthorsByLikes[0] ?? data?.topAuthorsCombined[0] ?? null
   const yearSpanText =
@@ -923,58 +925,135 @@ export function StatsView(props: StatsViewProps) {
       {/* Header Bar */}
       <header className="shrink-0 border-b border-zinc-200/80 dark:border-zinc-800/80 bg-white/90 dark:bg-zinc-950/90 backdrop-blur-md">
         <div className="h-12 px-5 flex items-center justify-between gap-3 app-drag">
-          <div className="flex items-baseline gap-2.5 min-w-0 app-no-drag">
-            <h1 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">数据统计与洞察</h1>
-            {data && (
-              <span className="text-xs text-zinc-500 dark:text-zinc-400 tabular-nums truncate">
-                {yearSpanText} · 共 {formatCount(data.totals.uniqueWorksCount)} 条去重作品
-              </span>
+          <div className="flex items-center gap-3 min-w-0 app-no-drag">
+            <div className="p-0.5 rounded-lg bg-zinc-100 dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800 flex items-center text-xs shrink-0">
+              <button
+                type="button"
+                onClick={() => props.onChangeTab('library')}
+                className={`px-2.5 py-1 rounded-md transition ${
+                  !isPublishedTab
+                    ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 font-semibold shadow-xs'
+                    : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200'
+                }`}
+              >
+                点赞与收藏
+              </button>
+              <button
+                type="button"
+                onClick={() => props.onChangeTab('published')}
+                className={`px-2.5 py-1 rounded-md transition ${
+                  isPublishedTab
+                    ? 'bg-white dark:bg-zinc-800 text-violet-600 dark:text-violet-300 font-semibold shadow-xs'
+                    : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200'
+                }`}
+              >
+                我的发布数据
+              </button>
+            </div>
+
+            {isPublishedTab ? (
+              pubTotals && pubTotals.postsCount > 0 && (
+                <span className="text-xs text-zinc-500 dark:text-zinc-400 tabular-nums truncate">
+                  {pubSpanText} · 共 {formatCount(pubTotals.postsCount)} 条已发布作品
+                </span>
+              )
+            ) : (
+              data &&
+              data.totals.uniqueWorksCount > 0 && (
+                <span className="text-xs text-zinc-500 dark:text-zinc-400 tabular-nums truncate">
+                  {yearSpanText} · 共 {formatCount(data.totals.uniqueWorksCount)} 条去重作品
+                </span>
+              )
             )}
           </div>
 
           <div className="flex items-center gap-2 app-no-drag">
-            <div className="p-0.5 rounded-lg bg-zinc-100 dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800 flex items-center text-xs">
-              <button
-                type="button"
-                onClick={() => props.onChangeDimension('liked')}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md transition ${
-                  props.dimension === 'liked'
-                    ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 font-medium shadow-xs'
-                    : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200'
-                }`}
-              >
-                <Clock className="w-3 h-3" />
-                <span>按点赞/收藏年份</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => props.onChangeDimension('published')}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md transition ${
-                  props.dimension === 'published'
-                    ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 font-medium shadow-xs'
-                    : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200'
-                }`}
-              >
-                <Calendar className="w-3 h-3" />
-                <span>按发布年份</span>
-              </button>
-            </div>
+            {!isPublishedTab && (
+              <div className="p-0.5 rounded-lg bg-zinc-100 dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800 flex items-center text-xs">
+                <button
+                  type="button"
+                  onClick={() => props.onChangeDimension('liked')}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md transition ${
+                    props.dimension === 'liked'
+                      ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 font-medium shadow-xs'
+                      : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  <Clock className="w-3 h-3" />
+                  <span>按点赞/收藏年份</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => props.onChangeDimension('published')}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md transition ${
+                    props.dimension === 'published'
+                      ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 font-medium shadow-xs'
+                      : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  <Calendar className="w-3 h-3" />
+                  <span>按发布年份</span>
+                </button>
+              </div>
+            )}
 
             <button
               type="button"
-              onClick={props.onRefresh}
-              disabled={props.loading}
+              onClick={isPublishedTab ? props.onRefreshPublished : props.onRefresh}
+              disabled={isPublishedTab ? props.publishedLoading : props.loading}
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-200/80 dark:hover:bg-zinc-700 disabled:opacity-50 transition"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${props.loading ? 'animate-spin' : ''}`} />
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${
+                  (isPublishedTab ? props.publishedLoading : props.loading) ? 'animate-spin' : ''
+                }`}
+              />
               <span>刷新</span>
             </button>
           </div>
         </div>
       </header>
 
-      {/* Scrollable Dashboard Content */}
-      <div className="flex-1 overflow-y-auto px-5 py-5 pb-16 space-y-5">
+      {isPublishedTab ? (
+        <PublishedStatsPanel
+          data={props.publishedAnalytics}
+          loading={props.publishedLoading}
+          onPlayPost={props.onPlayPublishedPost}
+          onDrillDownPeriod={props.onDrillDownPublishedPeriod}
+          onDrillDownCategory={props.onDrillDownPublishedCategory}
+          onStartSyncPosts={props.onStartSyncPosts}
+          onGoToPosts={() => props.onGoToSync('posts')}
+        />
+      ) : !data || data.totals.uniqueWorksCount === 0 ? (
+        <div className="flex-1 flex flex-col items-center justify-center p-8 text-center max-w-md mx-auto">
+          <div className="w-14 h-14 rounded-2xl bg-rose-500/12 text-rose-500 flex items-center justify-center mb-4">
+            <BarChart3 className="w-7 h-7" />
+          </div>
+          <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
+            同步点赞或收藏后即可生成统计图
+          </h2>
+          <p className="mt-2 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+            这里将展示你最常点赞的博主排行、每年点赞与收藏总数趋势折线图，以及你偏好的视频内容类型比例分布。
+          </p>
+          <div className="mt-5 flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => props.onGoToSync('likes')}
+              className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-rose-500 text-white hover:bg-rose-600 transition"
+            >
+              前往同步点赞
+            </button>
+            <button
+              type="button"
+              onClick={() => props.onGoToSync('collections')}
+              className="px-3.5 py-2 rounded-xl text-xs font-medium bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-200 dark:hover:bg-zinc-700 transition"
+            >
+              前往同步收藏夹
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="flex-1 overflow-y-auto px-5 py-5 pb-16 space-y-5">
         {data && (
           <>
             {/* KPI Summary Row */}
@@ -1457,7 +1536,8 @@ export function StatsView(props: StatsViewProps) {
             </div>
           </>
         )}
-      </div>
+        </div>
+      )}
     </div>
   )
 }

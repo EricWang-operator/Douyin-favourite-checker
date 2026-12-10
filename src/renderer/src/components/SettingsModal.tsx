@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import {
+  ArrowLeftRight,
   Download,
   FileJson,
   FileSpreadsheet,
@@ -22,19 +23,22 @@ import {
   type TimeDimension,
   type UpdateInfo
 } from '../../../shared/contracts'
+import { extractIpcErrorMessage } from '../utils/format'
 
 interface SettingsModalProps {
   appVersion: string
   preferences: Preferences
   activeAccount: Account | null
   updateInfo: UpdateInfo | null
+  busy: boolean
   onClose: () => void
+  onOpenAccountSwitcher: () => void
   onUpdatePreferences: (patch: Partial<Preferences>) => void
   onOpenLogin: () => void
-  onVerifyAccount: () => void
-  onLogoutAccount: () => void
-  onDeleteAccount: () => void
-  onResetHistoryCursor: (scope: LibraryScope) => void
+  onVerifyAccount: () => Promise<void>
+  onLogoutAccount: () => Promise<void>
+  onDeleteAccount: () => Promise<void>
+  onResetHistoryCursor: (scope: LibraryScope) => Promise<void>
   onExportWorks: (format: ExportFormat) => Promise<void>
   onOpenDataDir: () => void
   onExportDiagnostics: () => Promise<void>
@@ -44,16 +48,23 @@ interface SettingsModalProps {
 
 export function SettingsModal(props: SettingsModalProps) {
   const [busyMessage, setBusyMessage] = useState<string | null>(null)
+  const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
 
   const runAction = async (label: string, fn: () => Promise<void>) => {
+    setErrorMessage(null)
     setBusyMessage(label)
     try {
       await fn()
+    } catch (err) {
+      setErrorMessage(extractIpcErrorMessage(err))
     } finally {
       setTimeout(() => setBusyMessage(null), 2000)
     }
   }
+
+  const isLoggedIn = Boolean(props.activeAccount?.secUid && props.activeAccount?.lastVerifiedAt)
+  const isLoggedOut = Boolean(props.activeAccount?.secUid && !props.activeAccount?.lastVerifiedAt)
 
   return (
     <div
@@ -79,6 +90,19 @@ export function SettingsModal(props: SettingsModalProps) {
           {busyMessage && (
             <div className="px-3 py-2 rounded-lg bg-rose-500/10 text-rose-600 dark:text-rose-300 font-medium">
               {busyMessage}
+            </div>
+          )}
+
+          {errorMessage && (
+            <div className="px-3 py-2 rounded-lg bg-amber-500/12 border border-amber-500/25 text-amber-800 dark:text-amber-200 flex items-center justify-between gap-2">
+              <span>{errorMessage}</span>
+              <button
+                type="button"
+                onClick={() => setErrorMessage(null)}
+                className="p-0.5 rounded hover:bg-amber-500/20"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
             </div>
           )}
 
@@ -144,11 +168,43 @@ export function SettingsModal(props: SettingsModalProps) {
           </section>
 
           {/* Account */}
-          {props.activeAccount && (
-            <section className="space-y-3 pt-4 border-t border-zinc-200 dark:border-zinc-800">
-              <h3 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                当前账号（{props.activeAccount.nickname}）
-              </h3>
+          <section className="space-y-3 pt-4 border-t border-zinc-200 dark:border-zinc-800">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <h3 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400 truncate">
+                  {props.activeAccount
+                    ? `当前账号（${props.activeAccount.nickname}）`
+                    : '账号管理'}
+                </h3>
+                {props.activeAccount && (
+                  <span
+                    className={`px-1.5 py-0.5 rounded-md text-[10px] font-medium shrink-0 ${
+                      isLoggedIn
+                        ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                        : isLoggedOut
+                          ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
+                          : 'bg-zinc-200/80 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300'
+                    }`}
+                  >
+                    {isLoggedIn ? '已登录' : isLoggedOut ? '已退出' : '未登录'}
+                  </span>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  props.onClose()
+                  props.onOpenAccountSwitcher()
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-500/12 text-rose-600 dark:text-rose-300 hover:bg-rose-500/20 font-medium transition shrink-0"
+              >
+                <ArrowLeftRight className="w-3 h-3" />
+                <span>切换账号</span>
+              </button>
+            </div>
+
+            {props.activeAccount && (
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
@@ -160,9 +216,7 @@ export function SettingsModal(props: SettingsModalProps) {
                 <button
                   type="button"
                   onClick={() =>
-                    void runAction('正在核验抖音登录状态…', async () => {
-                      props.onVerifyAccount()
-                    })
+                    void runAction('正在核验抖音登录状态…', () => props.onVerifyAccount())
                   }
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 font-medium transition"
                 >
@@ -171,24 +225,46 @@ export function SettingsModal(props: SettingsModalProps) {
                 </button>
                 <button
                   type="button"
-                  onClick={() => props.onResetHistoryCursor('likes')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 font-medium transition"
+                  disabled={props.busy}
+                  onClick={() =>
+                    void runAction('正在重置点赞断点…', () => props.onResetHistoryCursor('likes'))
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 disabled:opacity-40 text-zinc-700 dark:text-zinc-200 font-medium transition"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                   <span>重置点赞断点</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => props.onResetHistoryCursor('collections')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 font-medium transition"
+                  disabled={props.busy}
+                  onClick={() =>
+                    void runAction('正在重置收藏断点…', () =>
+                      props.onResetHistoryCursor('collections')
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 disabled:opacity-40 text-zinc-700 dark:text-zinc-200 font-medium transition"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                   <span>重置收藏断点</span>
                 </button>
                 <button
                   type="button"
-                  onClick={props.onLogoutAccount}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/12 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 font-medium transition"
+                  disabled={props.busy}
+                  onClick={() =>
+                    void runAction('正在重置发布断点…', () => props.onResetHistoryCursor('posts'))
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 disabled:opacity-40 text-zinc-700 dark:text-zinc-200 font-medium transition"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>重置发布断点</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={props.busy}
+                  onClick={() =>
+                    void runAction('正在清理登录会话…', () => props.onLogoutAccount())
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/12 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 disabled:opacity-40 font-medium transition"
                 >
                   <LogOut className="w-3.5 h-3.5" />
                   <span>清理登录会话</span>
@@ -207,7 +283,7 @@ export function SettingsModal(props: SettingsModalProps) {
                     type="button"
                     onClick={() => {
                       setConfirmDelete(false)
-                      props.onDeleteAccount()
+                      void runAction('正在删除账号…', () => props.onDeleteAccount())
                     }}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 text-white font-medium hover:bg-rose-700 transition"
                   >
@@ -215,8 +291,8 @@ export function SettingsModal(props: SettingsModalProps) {
                   </button>
                 )}
               </div>
-            </section>
-          )}
+            )}
+          </section>
 
           {/* Export & Diagnostics */}
           <section className="space-y-3 pt-4 border-t border-zinc-200 dark:border-zinc-800">

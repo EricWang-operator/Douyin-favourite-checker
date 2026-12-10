@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 import { IPC } from '../shared/channels'
 import type {
   Account,
+  AccountCreateOptions,
   AnalyticsSummary,
   AppSnapshot,
   AttentionKind,
@@ -14,6 +15,7 @@ import type {
   MediaDetail,
   MenuCommand,
   Preferences,
+  PublishedAnalyticsSummary,
   SyncMode,
   SyncState,
   TimeDimension,
@@ -34,7 +36,8 @@ function subscribe<T>(channel: string, listener: (payload: T) => void): () => vo
 
 export const dfcApi = {
   getSnapshot: (): Promise<AppSnapshot> => ipcRenderer.invoke(IPC.APP_GET_SNAPSHOT),
-  createAccount: (): Promise<Account> => ipcRenderer.invoke(IPC.ACCOUNT_CREATE),
+  createAccount: (options?: AccountCreateOptions): Promise<Account> =>
+    ipcRenderer.invoke(IPC.ACCOUNT_CREATE, options),
   selectAccount: (accountId: string): Promise<AppSnapshot> =>
     ipcRenderer.invoke(IPC.ACCOUNT_SELECT, accountId),
   openLogin: (accountId?: string): Promise<boolean> =>
@@ -78,6 +81,8 @@ export const dfcApi = {
     ipcRenderer.invoke(IPC.LIBRARY_RANDOM, query),
   getAnalytics: (accountId: string, dimension: TimeDimension): Promise<AnalyticsSummary> =>
     ipcRenderer.invoke(IPC.ANALYTICS_SUMMARY, accountId, dimension),
+  getPublishedAnalytics: (accountId: string): Promise<PublishedAnalyticsSummary> =>
+    ipcRenderer.invoke(IPC.ANALYTICS_PUBLISHED, accountId),
 
   resolveMedia: (accountId: string, awemeId: string): Promise<MediaDetail> =>
     ipcRenderer.invoke(IPC.MEDIA_RESOLVE, accountId, awemeId),
@@ -100,6 +105,8 @@ export const dfcApi = {
     subscribe(IPC.EVENT_BATCH_PROGRESS, cb),
   onAttention: (cb: (event: { accountId: string; kind: AttentionKind }) => void) =>
     subscribe(IPC.EVENT_ATTENTION, cb),
+  onAuthError: (cb: (event: { accountId: string; message: string }) => void) =>
+    subscribe(IPC.EVENT_AUTH_ERROR, cb),
   onMenuCommand: (cb: (command: MenuCommand) => void) => subscribe(IPC.EVENT_MENU_COMMAND, cb)
 }
 
